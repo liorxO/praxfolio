@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Environments
+.venv/
+venv/
+
+# Generated output
+charts/
+reports/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

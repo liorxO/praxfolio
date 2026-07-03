@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quantcadence"
+version = "0.1.0"
+description = "A step-by-step trading strategy backtesting toolkit"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.0",
+    "yfinance>=0.2.40",
+    "plotly>=5.20",
+    "typer>=0.12",
+]
+
+[project.scripts]
+qc = "quantcadence.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quantcadence"]
