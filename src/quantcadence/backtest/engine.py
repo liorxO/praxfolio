@@ -64,11 +64,15 @@ class BacktestEngine:
         indicators_by_symbol = {sym: sig.indicators for sym, sig in signals_by_symbol.items()}
 
         benchmarks = [
-            self._run_benchmark("Buy & Hold (universe)", universe, commission, initial_capital, self.fill_timing)
+            self._run_benchmark(
+                f"{', '.join(universe.keys())}, Buy & Hold", universe, commission, initial_capital, self.fill_timing
+            )
         ]
         for symbol, bars in (benchmark_bars or {}).items():
             benchmarks.append(
-                self._run_benchmark(symbol, {symbol: bars}, commission, initial_capital, self.fill_timing)
+                self._run_benchmark(
+                    f"{symbol}, Buy & Hold", {symbol: bars}, commission, initial_capital, self.fill_timing
+                )
             )
 
         first = next(iter(universe.values()))

@@ -165,9 +165,10 @@ def backtest(
         help="Bar resolution: " + ", ".join(r.value for r in Resolution),
     ),
     window: int = typer.Option(20, "--window", "-w", help="SMA window (bars) the threshold/slope rules use"),
-    slope_filter: bool = typer.Option(
-        False, "--slope-filter/--no-slope-filter",
-        help="Only buy when the SMA is rising bar-over-bar (gates entries only, never exits)",
+    slope_threshold_percent: Optional[float] = typer.Option(
+        None, "--slope-threshold-percent",
+        help="Only buy when the SMA's bar-over-bar percent change exceeds this (e.g. 0 = any rise); "
+        "omit to disable the slope gate (gates entries only, never exits)",
     ),
     buy_confirm_days: int = typer.Option(
         3, "--buy-confirm-days", help="Consecutive days close must clear the buy threshold before a buy fires"
@@ -271,7 +272,7 @@ def backtest(
             strategy_cls = resolve_strategy(strategy_name)
             strategy = strategy_cls(
                 window=window,
-                require_positive_slope=slope_filter,
+                slope_threshold_percent=slope_threshold_percent,
                 buy_confirm_days=buy_confirm_days,
                 sell_confirm_days=sell_confirm_days,
                 buy_threshold_percent=buy_threshold_percent,
@@ -359,8 +360,8 @@ def backtest(
             f"-buy{_fmt(strategy.buy_threshold_percent)}x{strategy.buy_confirm_days}"
             f"-sell{_fmt(strategy.sell_threshold_percent)}x{strategy.sell_confirm_days}"
         )
-        if strategy.require_positive_slope:
-            filename += "-slope"
+        if strategy.slope_threshold_percent is not None:
+            filename += f"-slope{_fmt(strategy.slope_threshold_percent)}"
         if strategy.stop_loss_percent is not None:
             filename += f"-stop{_fmt(strategy.stop_loss_percent)}"
     if commission_description != "alpaca":

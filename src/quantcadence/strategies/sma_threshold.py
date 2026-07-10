@@ -25,11 +25,11 @@ class SMAThresholdStrategy(Strategy):
     entry price."""
 
     window: int
-    require_positive_slope: bool
     buy_confirm_days: int
     sell_confirm_days: int
     buy_threshold_percent: float
     sell_threshold_percent: float
+    slope_threshold_percent: float | None = None
     stop_loss_percent: float | None = None
 
     def __post_init__(self) -> None:
@@ -47,12 +47,17 @@ class SMAThresholdStrategy(Strategy):
         sell_cond = close < sma_line * (1 - self.sell_threshold_percent / 100)
         buy_trigger = _confirm_run(buy_cond, self.buy_confirm_days)
         sell_trigger = _confirm_run(sell_cond, self.sell_confirm_days)
-        if self.require_positive_slope:
-            buy_trigger = buy_trigger & (sma_line > sma_line.shift(1))
+        sma_slope_percent = sma_line.pct_change() * 100
+        if self.slope_threshold_percent is not None:
+            buy_trigger = buy_trigger & (sma_slope_percent > self.slope_threshold_percent)
 
         buy_reason = pd.Series(index=close.index, dtype=object)
         for t in buy_trigger[buy_trigger].index:
-            slope_note = "; SMA rising" if self.require_positive_slope else ""
+            slope_note = (
+                f"; SMA slope {sma_slope_percent.loc[t]:+.2f}% > {self.slope_threshold_percent:.2f}%"
+                if self.slope_threshold_percent is not None
+                else ""
+            )
             buy_reason.loc[t] = (
                 f"Buy: {self.buy_confirm_days} consecutive closes ≥{self.buy_threshold_percent:.1f}% "
                 f"above SMA({self.window})={sma_line.loc[t]:.2f} (close={close.loc[t]:.2f}){slope_note}"
