@@ -10,8 +10,8 @@ dist/
 venv/
 
 # Generated output
-charts/
-reports/
+/charts/
+/reports/
 
 # OS / editor
 .DS_Store
