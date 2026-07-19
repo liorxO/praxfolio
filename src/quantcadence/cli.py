@@ -1,12 +1,28 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+import pandas as pd
 import typer
+from rich.console import Console
 
-from quantcadence.backtest import BacktestEngine, FillTiming, load_config, resolve_commission
+from quantcadence.backtest import (
+    AlwaysReentryPolicy,
+    BacktestEngine,
+    ChandelierTrailingStop,
+    CooldownReentryPolicy,
+    FillTiming,
+    FreshConfirmationReentryPolicy,
+    GainCaptureTrailingStop,
+    PercentTrailingStop,
+    SteppedGainCaptureTrailingStop,
+    load_config,
+    resolve_commission,
+    resolve_reentry_policy,
+    resolve_trailing_stop,
+)
 from quantcadence.charts import EquityChart, IndicatorTrace, PriceChart
 from quantcadence.data import DataSourceError, YahooDataSource
 from quantcadence.indicators import bollinger_bands
@@ -18,6 +34,10 @@ app = typer.Typer(
     help="QuantCadence — market data and strategy backtesting toolkit.",
     no_args_is_help=True,
 )
+# Data fetches (Yahoo Finance over the network) and the walk itself can take
+# a few seconds with zero terminal output otherwise -- a spinner gives
+# immediate feedback that something is happening rather than an apparent hang.
+console = Console()
 
 
 @app.callback()
@@ -85,7 +105,8 @@ def show(
     for symbol in symbols:
         try:
             request = DataRequest(symbol=symbol, start=start, end=end, resolution=res)
-            bars = source.get_bars(request)
+            with console.status(f"Fetching {symbol}..."):
+                bars = source.get_bars(request)
         except (DataSourceError, ValueError) as exc:
             _fail(str(exc))
         series.append(bars)
@@ -164,12 +185,7 @@ def backtest(
         "-r",
         help="Bar resolution: " + ", ".join(r.value for r in Resolution),
     ),
-    window: int = typer.Option(20, "--window", "-w", help="SMA window (bars) the threshold/slope rules use"),
-    slope_threshold_percent: Optional[float] = typer.Option(
-        None, "--slope-threshold-percent",
-        help="Only buy when the SMA's bar-over-bar percent change exceeds this (e.g. 0 = any rise); "
-        "omit to disable the slope gate (gates entries only, never exits)",
-    ),
+    window: int = typer.Option(20, "--window", "-w", help="SMA window (bars) the threshold rules use"),
     buy_confirm_days: int = typer.Option(
         3, "--buy-confirm-days", help="Consecutive days close must clear the buy threshold before a buy fires"
     ),
@@ -182,13 +198,61 @@ def backtest(
     sell_threshold_percent: float = typer.Option(
         2.0, "--sell-threshold-percent", help="Sell level as percent below the SMA"
     ),
+    positive_slope_window: Optional[int] = typer.Option(
+        None, "--positive-slope-window",
+        help="Only buy when the SMA's slope has been non-decreasing (>=0, flat allowed) on every one of the "
+        "last N bar-over-bar steps (one down day anywhere in the window blocks the buy); omit to disable "
+        "(gates entries only, never exits)",
+    ),
     stop_loss_percent: Optional[float] = typer.Option(
-        None, "--stop-loss-percent",
-        help="Hard exit if close falls this percent below the entry price; fires immediately, no confirm-days",
+        None, "--stop-loss-percent", "--initial-stop-loss-percent",
+        help="Hard exit if close falls this percent below the entry price; fires immediately, no confirm-days. "
+        "Also usable as the initial floor before a stepped-gain trailing stop's first milestone -- see "
+        "--trailing-stop-mode stepped-gain -- hence the second name, same option either way",
+    ),
+    trailing_stop_mode: Optional[str] = typer.Option(
+        None, "--trailing-stop-mode",
+        help="Trailing stop type: percent, atr, gain-capture, or stepped-gain; omit to disable",
+    ),
+    trailing_stop_percent: Optional[float] = typer.Option(
+        None, "--trailing-stop-percent",
+        help="Trailing distance as percent below the highest close since entry; only for --trailing-stop-mode percent",
+    ),
+    trailing_stop_atr_period: int = typer.Option(
+        22, "--trailing-stop-atr-period",
+        help="Lookback (bars) for the Chandelier stop's highest-high and ATR; only for --trailing-stop-mode atr",
+    ),
+    trailing_stop_atr_multiplier: float = typer.Option(
+        3.0, "--trailing-stop-atr-multiplier",
+        help="ATR multiplier subtracted from the highest high; only for --trailing-stop-mode atr",
+    ),
+    trailing_stop_price_rise_percent: Optional[float] = typer.Option(
+        None, "--trailing-stop-price-rise-percent",
+        help="The price rise percent (since entry) this rule reacts to -- continuously for gain-capture, or as "
+        "the milestone size for stepped-gain; only for those two --trailing-stop-mode values",
+    ),
+    trailing_stop_stop_rise_percent: Optional[float] = typer.Option(
+        None, "--trailing-stop-stop-rise-percent",
+        help="The percent the stop rises for that same price rise (must be less than "
+        "--trailing-stop-price-rise-percent) -- continuously for gain-capture, or compounded onto the "
+        "previous milestone's stop for stepped-gain; only for those two --trailing-stop-mode values",
+    ),
+    reentry_policy_name: str = typer.Option(
+        "always", "--reentry-policy",
+        help="Re-entry restriction after an exit: always, cooldown, fresh-confirmation",
+    ),
+    reentry_cooldown_bars: Optional[int] = typer.Option(
+        None, "--reentry-cooldown-bars",
+        help="Bars to block re-entry after a trailing-stop exit; only for --reentry-policy cooldown",
     ),
     fill_timing: str = typer.Option(
         "close", "--fill-timing",
         help="close (fills at the confirming bar's close) or next_open (fills at the next bar's open)",
+    ),
+    allow_fractional_shares: bool = typer.Option(
+        False, "--allow-fractional-shares",
+        help="Allow entries to buy a fractional share count; off by default (whole shares only, like a real "
+        "brokerage market order)",
     ),
     capital: float = typer.Option(
         100_000.0, "--capital",
@@ -252,6 +316,7 @@ def backtest(
         res = cfg.resolution
         resolved_capital = cfg.capital
         resolved_fill_timing = cfg.fill_timing
+        resolved_allow_fractional_shares = cfg.allow_fractional_shares
         benchmark_symbols = cfg.benchmark_symbols
         resolved_commission = cfg.commission
         commission_description = cfg.commission_description
@@ -266,18 +331,29 @@ def backtest(
         except ValueError as exc:
             _fail(str(exc))
         try:
+            resolved_trailing_stop = resolve_trailing_stop(
+                trailing_stop_mode,
+                trailing_stop_percent,
+                trailing_stop_atr_period,
+                trailing_stop_atr_multiplier,
+                trailing_stop_price_rise_percent,
+                trailing_stop_stop_rise_percent,
+            )
+            resolved_reentry_policy = resolve_reentry_policy(reentry_policy_name, reentry_cooldown_bars)
             # This CLI currently only wires up SMAThresholdStrategy's own params;
             # a second registered strategy with different params would need its
             # own flag-mapping branch here rather than blind **kwargs.
             strategy_cls = resolve_strategy(strategy_name)
             strategy = strategy_cls(
                 window=window,
-                slope_threshold_percent=slope_threshold_percent,
                 buy_confirm_days=buy_confirm_days,
                 sell_confirm_days=sell_confirm_days,
                 buy_threshold_percent=buy_threshold_percent,
                 sell_threshold_percent=sell_threshold_percent,
+                positive_slope_window=positive_slope_window,
                 stop_loss_percent=stop_loss_percent,
+                trailing_stop=resolved_trailing_stop,
+                reentry_policy=resolved_reentry_policy,
             )
         except (ValueError, TypeError) as exc:
             _fail(str(exc))
@@ -297,6 +373,7 @@ def backtest(
         resolved_start = start
         resolved_end = end
         resolved_capital = capital
+        resolved_allow_fractional_shares = allow_fractional_shares
         commission_description = commission
         resolved_include_regulatory_fees = not no_regulatory_fees
         benchmark_symbols = [] if no_benchmark else benchmark
@@ -307,14 +384,11 @@ def backtest(
     for symbol in resolved_symbols:
         try:
             request = DataRequest(symbol=symbol, start=resolved_start, end=resolved_end, resolution=res)
-            bars = source.get_bars(request)
+            with console.status(f"Fetching {symbol}..."):
+                bars = source.get_bars(request)
         except (DataSourceError, ValueError) as exc:
             _fail(str(exc))
         universe[bars.symbol] = bars
-        typer.echo(
-            f"{bars.symbol}: {len(bars)} bars ({bars.start:%Y-%m-%d} to "
-            f"{bars.end:%Y-%m-%d}), last close {bars.closes.iloc[-1]:.2f}"
-        )
 
     benchmark_bars: dict[str, BarSeries] = {}
     for symbol in benchmark_symbols:
@@ -322,10 +396,76 @@ def backtest(
             continue  # already part of the traded universe
         try:
             request = DataRequest(symbol=symbol, start=resolved_start, end=resolved_end, resolution=res)
-            bars = source.get_bars(request)
+            with console.status(f"Fetching benchmark {symbol}..."):
+                bars = source.get_bars(request)
         except (DataSourceError, ValueError) as exc:
             _fail(str(exc))
         benchmark_bars[bars.symbol] = bars
+
+    # Symbols can each have different actual history available (e.g. QQQ only
+    # goes back to 1999 while SPY goes back to 1990) -- yfinance silently
+    # returns whatever range it has rather than erroring on an earlier
+    # request, so without this a benchmark with more history gets extra years
+    # of compounding the traded universe never had to compete over, skewing
+    # CAGR/total-return comparisons. Trim every fetched symbol (traded and
+    # benchmark alike) to their latest common start / earliest common end.
+    all_bars = {**universe, **benchmark_bars}
+    starts = [bars.start for bars in all_bars.values()]
+    common_start = max(starts)
+    common_end = min(bars.end for bars in all_bars.values())
+    if common_start > common_end:
+        _fail("Requested symbols and benchmarks share no overlapping date range")
+    # Compare symbols against each other, not against the raw requested date --
+    # the earliest *trading day* on/after a requested date almost never equals
+    # that date exactly (weekends, holidays), which isn't a real misalignment
+    # and shouldn't be reported as one. Only worth a note when some symbol's
+    # own history genuinely starts later than another's.
+    if common_start > min(starts):
+        typer.secho(
+            f"Note: effective start moved to {common_start:%Y-%m-%d} "
+            "(latest date every symbol/benchmark has data from, for a fair comparison)",
+            fg=typer.colors.YELLOW,
+        )
+    for symbol, bars in all_bars.items():
+        trimmed = bars.df.loc[common_start:common_end]
+        if trimmed.empty:
+            _fail(f"{symbol} has no bars in the common range {common_start:%Y-%m-%d} to {common_end:%Y-%m-%d}")
+        all_bars[symbol] = BarSeries(symbol=bars.symbol, resolution=bars.resolution, df=trimmed)
+    universe = {s: all_bars[s] for s in universe}
+    benchmark_bars = {s: all_bars[s] for s in benchmark_bars}
+
+    for bars in universe.values():
+        typer.echo(
+            f"{bars.symbol}: {len(bars)} bars ({bars.start:%Y-%m-%d} to "
+            f"{bars.end:%Y-%m-%d}), last close {bars.closes.iloc[-1]:.2f}"
+        )
+
+    # Fetches extra history before common_start purely so the strategy's own
+    # rolling-window indicators (e.g. an SMA) have a real value from day 1 of
+    # the displayed range, instead of needing `window` days to elapse first
+    # -- see Strategy.warmup_bars. Only the traded universe needs this
+    # (benchmarks are plain buy & hold, warmup_bars=0); a failure here is
+    # non-fatal since warm-up is an enhancement, not a hard requirement, so
+    # it's skipped with a warning rather than failing the whole command.
+    warmup_bars = max(
+        strategy.warmup_bars,
+        strategy.trailing_stop.warmup_bars if strategy.trailing_stop is not None else 0,
+    )
+    if warmup_bars > 0:
+        warmup_start = common_start - timedelta(days=res.warmup_calendar_days(warmup_bars))
+        for symbol in list(universe):
+            try:
+                request = DataRequest(symbol=symbol, start=warmup_start, end=common_start, resolution=res)
+                with console.status(f"Fetching warm-up history for {symbol}..."):
+                    warmup_fetch = source.get_bars(request)
+            except (DataSourceError, ValueError) as exc:
+                typer.secho(f"Warning: couldn't fetch warm-up history for {symbol}: {exc}", fg=typer.colors.YELLOW)
+                continue
+            warmup_only = warmup_fetch.df[warmup_fetch.df.index < common_start]
+            if warmup_only.empty:
+                continue
+            extended_df = pd.concat([warmup_only, universe[symbol].df])
+            universe[symbol] = BarSeries(symbol=symbol, resolution=universe[symbol].resolution, df=extended_df)
 
     engine = BacktestEngine(
         strategy,
@@ -334,8 +474,12 @@ def backtest(
         commission_description,
         include_regulatory_fees=resolved_include_regulatory_fees,
         fill_timing=resolved_fill_timing,
+        allow_fractional_shares=resolved_allow_fractional_shares,
     )
-    result = engine.run(universe, initial_capital=resolved_capital, benchmark_bars=benchmark_bars)
+    with console.status("Running backtest..."):
+        result = engine.run(
+            universe, initial_capital=resolved_capital, benchmark_bars=benchmark_bars, display_start=common_start
+        )
 
     sm, ss = result.strategy_metrics, result.strategy_trade_statistics
     typer.echo(
@@ -360,14 +504,36 @@ def backtest(
             f"-buy{_fmt(strategy.buy_threshold_percent)}x{strategy.buy_confirm_days}"
             f"-sell{_fmt(strategy.sell_threshold_percent)}x{strategy.sell_confirm_days}"
         )
-        if strategy.slope_threshold_percent is not None:
-            filename += f"-slope{_fmt(strategy.slope_threshold_percent)}"
+        if strategy.positive_slope_window is not None:
+            filename += f"-posSlopeW{strategy.positive_slope_window}"
         if strategy.stop_loss_percent is not None:
             filename += f"-stop{_fmt(strategy.stop_loss_percent)}"
+        if strategy.trailing_stop is not None:
+            if isinstance(strategy.trailing_stop, PercentTrailingStop):
+                filename += f"-trailPct{_fmt(strategy.trailing_stop.percent)}"
+            elif isinstance(strategy.trailing_stop, ChandelierTrailingStop):
+                filename += f"-trailAtr{strategy.trailing_stop.period}x{_fmt(strategy.trailing_stop.multiplier)}"
+            elif isinstance(strategy.trailing_stop, SteppedGainCaptureTrailingStop):
+                filename += (
+                    f"-trailStepGain{_fmt(strategy.trailing_stop.price_rise_percent)}"
+                    f"x{_fmt(strategy.trailing_stop.stop_rise_percent)}"
+                )
+            elif isinstance(strategy.trailing_stop, GainCaptureTrailingStop):
+                filename += (
+                    f"-trailGain{_fmt(strategy.trailing_stop.price_rise_percent)}"
+                    f"x{_fmt(strategy.trailing_stop.stop_rise_percent)}"
+                )
+        if strategy.reentry_policy is not None and not isinstance(strategy.reentry_policy, AlwaysReentryPolicy):
+            if isinstance(strategy.reentry_policy, CooldownReentryPolicy):
+                filename += f"-reentryCooldown{strategy.reentry_policy.cooldown_bars}"
+            elif isinstance(strategy.reentry_policy, FreshConfirmationReentryPolicy):
+                filename += "-reentryFresh"
     if commission_description != "alpaca":
         filename += f"-{commission_description}"
     if resolved_fill_timing is FillTiming.NEXT_OPEN:
         filename += "-next-open"
+    if resolved_allow_fractional_shares:
+        filename += "-fractional"
     path = out / f"{filename}.html"
     EquityChart(result).to_html(path, open_browser=not no_open)
     typer.secho(f"Chart written to {path}", fg=typer.colors.GREEN)

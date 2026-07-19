@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import pandas as pd
@@ -16,8 +16,9 @@ class Trade:
     strategies or exported for analysis.
 
     entry_explanation/exit_explanation are human-readable strings (from
-    Signals.buy_reason/sell_reason, or built in-line for a stop-loss exit)
-    shown on hover for the corresponding marker in EquityChart.
+    Signals.buy_reason/sell_reason, or built in-line for a stop-loss/
+    trailing-stop exit) shown on hover for the corresponding marker in
+    EquityChart.
     """
 
     trade_id: int
@@ -38,7 +39,7 @@ class Trade:
     exit_date: pd.Timestamp | None = None
     exit_price: float | None = None
     exit_commission: float | None = None
-    exit_reason: Literal["signal", "stop_loss"] | None = None
+    exit_reason: Literal["signal", "stop_loss", "trailing_stop"] | None = None
     exit_explanation: str | None = None
     equity_at_exit: float | None = None
 
@@ -49,6 +50,13 @@ class Trade:
     holding_period_bars: int | None = None
     max_favorable_excursion_percent: float | None = None  # best unrealized gain % while open
     max_adverse_excursion_percent: float | None = None  # worst unrealized loss % while open (<= 0)
+
+    step_events: list[tuple[pd.Timestamp, int, float]] = field(default_factory=list)
+    # (date, step_number, stop_level) recorded each time a stepped trailing
+    # stop's milestone count increased while this trade was open (see
+    # TrailingStop.current_step) -- purely for chart annotation ("i" markers
+    # showing where the ratchet advanced), not consumed by any calculation.
+    # Empty for trades without a stepped trailing stop.
 
     @property
     def is_open(self) -> bool:

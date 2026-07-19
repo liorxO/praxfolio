@@ -1,15 +1,40 @@
 from __future__ import annotations
 
+import base64
+import html
 import math
+import re
 import webbrowser
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 
+import pandas as pd
 import plotly.graph_objects as go
 import plotly.offline as pyo
 
-from quantcadence.backtest import BacktestResult, Benchmark, Metrics, Trade, TradeStatistics
-from quantcadence.strategies import Strategy
+from quantcadence.backtest import (
+    AlwaysReentryPolicy,
+    BacktestResult,
+    Benchmark,
+    ChandelierTrailingStop,
+    CooldownReentryPolicy,
+    FreshConfirmationReentryPolicy,
+    GainCaptureTrailingStop,
+    Metrics,
+    PercentTrailingStop,
+    ReentryPolicy,
+    SteppedGainCaptureTrailingStop,
+    Trade,
+    TradeStatistics,
+    TrailingStop,
+)
+from quantcadence.strategies import SMAThresholdStrategy, Strategy
+
+# Embedded (not linked) so the generated report stays a single self-contained
+# file, same reasoning as inlining Plotly's own JS via pyo.get_plotlyjs().
+_LOGO_DATA_URI = "data:image/png;base64," + base64.b64encode(
+    (Path(__file__).parent / "assets" / "logo.png").read_bytes()
+).decode("ascii")
 
 # ---- Design tokens (dataviz skill reference palette + Apple system font stack) ----
 FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif"
@@ -27,13 +52,84 @@ TABLE_HEADER_FILL = "rgba(11,11,11,0.035)"
 # content afterward and corrects for any row tall enough to have wrapped
 # text, which this constant alone can't account for (see that function for
 # why a fixed padding constant doesn't work: too little doesn't clear
-# .table-wrap's 14px border-radius, too much leaves a visible gap on tables
+# .table-wrap's 8px border-radius, too much leaves a visible gap on tables
 # with little/no wrapping).
 TABLE_BOTTOM_PAD = 14
 CATEGORICAL = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948", "#e87ba4", "#eb6834"]
 STATUS_GOOD = "#0ca30c"
 STATUS_SERIOUS = "#ec835a"
 STATUS_CRITICAL = "#d03b3b"
+# Distinct from STATUS_GOOD (increasing-candle color, which the Buy marker
+# used to share) and from CATEGORICAL[0] (the first indicator line's blue,
+# which the Buy marker also used to share once it moved to that color).
+# CATEGORICAL[4] is already a purple (trailing-stop-exit/Step markers), so
+# this is a visibly different, lighter violet rather than a second near-match.
+BUY_COLOR = "#8b5cf6"
+
+
+@dataclass(frozen=True)
+class Theme:
+    """Real, computable colors for the parts of a report Plotly itself draws
+    (candles, lines, markers, table cells/borders, axes) -- Plotly bakes
+    color VALUES into each figure's own JSON at generation time and renders
+    via its own SVG pipeline, so it can't react to a CSS custom property the
+    way the rest of the page's hand-written HTML/CSS can. EquityChart builds
+    every figure once per theme (see to_html) so a runtime dark-mode toggle
+    has real dark-styled data ready to swap in via Plotly.react, instead of
+    only being able to re-theme the page chrome around the charts."""
+
+    is_dark: bool
+    page_bg: str
+    surface: str
+    header_bg: str
+    shadow: str
+    ink_primary: str
+    ink_secondary: str
+    ink_muted: str
+    gridline: str
+    axis_line: str
+    border: str
+    table_header_fill: str
+    categorical: list[str]
+    status_good: str
+    status_serious: str
+    status_critical: str
+    buy_color: str
+
+
+# The LIGHT theme mirrors the module-level constants above exactly (same
+# names, same values) -- every existing --format-only-- hand-written HTML/CSS
+# in this file keeps using those constants directly and is completely
+# unaffected by dark mode's existence. Only the Plotly-figure-building
+# functions take a Theme param at all.
+LIGHT_THEME = Theme(
+    is_dark=False,
+    page_bg="#f9f9f7", surface=SURFACE, header_bg="#e7e6e3",
+    shadow="0 1px 3px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.04)",
+    ink_primary=INK_PRIMARY, ink_secondary=INK_SECONDARY, ink_muted=INK_MUTED,
+    gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER, table_header_fill=TABLE_HEADER_FILL,
+    categorical=CATEGORICAL, status_good=STATUS_GOOD, status_serious=STATUS_SERIOUS,
+    status_critical=STATUS_CRITICAL, buy_color=BUY_COLOR,
+)
+DARK_THEME = Theme(
+    is_dark=True,
+    page_bg="#121214",
+    surface="#1c1d1f",
+    header_bg="#26272b",
+    shadow="0 1px 3px rgba(0,0,0,0.3), 0 8px 24px rgba(0,0,0,0.35)",
+    ink_primary="#f2f1ee",
+    ink_secondary="#b9b7b0",
+    ink_muted="#87857d",
+    gridline="#2c2d30",
+    axis_line="#4a4b4e",
+    border="rgba(255,255,255,0.12)",
+    table_header_fill="rgba(255,255,255,0.05)",
+    categorical=["#5b9bea", "#3ecf9a", "#f0b429", "#3ecf3e", "#8a7ae0", "#f16d6d", "#f5a0c0", "#f4936a"],
+    status_good="#2fd12f",
+    status_serious="#f2a181",
+    status_critical="#e2585a",
+    buy_color="#a78bfa",
+)
 
 
 def _with_alpha(hex_color: str, alpha: float) -> str:
@@ -42,14 +138,93 @@ def _with_alpha(hex_color: str, alpha: float) -> str:
     return f"rgba({red},{green},{blue},{alpha})"
 
 
-# Crosshair color at rest vs. while the mouse is held down (see _INTERACTION_SCRIPT).
-SPIKE_FAINT = _with_alpha(INK_MUTED, 0.15)
-SPIKE_PRESSED = _with_alpha(INK_MUTED, 0.7)
+def _theme_css_vars(theme: Theme) -> dict[str, str]:
+    """Every CSS custom property the page's static (non-Plotly) HTML/CSS
+    needs, derived from one Theme. Alpha washes are computed from the
+    theme's OWN ink_primary/ink_muted/status colors, not hand-tuned per
+    theme separately -- so a dark-tinted overlay-on-light-surface formula
+    automatically becomes a light-tinted overlay-on-dark-surface one for
+    whichever theme is passed in, with zero separate dark-specific tuning
+    needed for any of these."""
+    return {
+        "page-bg": theme.page_bg,
+        "surface": theme.surface,
+        "header-bg": theme.header_bg,
+        "shadow": theme.shadow,
+        # Inverts the logo's dark ink to light in dark mode -- it's a raster
+        # PNG, not colorable via any of the CSS custom properties above.
+        "logo-filter": "invert(1)" if theme.is_dark else "none",
+        "ink-primary": theme.ink_primary,
+        "ink-secondary": theme.ink_secondary,
+        "ink-muted": theme.ink_muted,
+        "gridline": theme.gridline,
+        "axis-line": theme.axis_line,
+        # A small scale of ink-tinted overlay washes, reused across borders
+        # AND backgrounds alike (a border and a background at the same
+        # alpha are really the same "how much ink over the surface"
+        # concept) -- named by strength, not by the one CSS property they
+        # happened to be used for first.
+        "wash-1": _with_alpha(theme.ink_primary, 0.04),
+        "wash-2": _with_alpha(theme.ink_primary, 0.08),
+        "wash-3": _with_alpha(theme.ink_primary, 0.10),
+        "wash-4": _with_alpha(theme.ink_primary, 0.14),
+        "wash-5": _with_alpha(theme.ink_primary, 0.18),
+        "wash-6": _with_alpha(theme.ink_primary, 0.30),
+        "wash-tiny": _with_alpha(theme.ink_primary, 0.035),
+        "status-good": theme.status_good,
+        "status-serious": theme.status_serious,
+        "status-critical": theme.status_critical,
+        "status-good-wash": _with_alpha(theme.status_good, 0.12),
+        "status-serious-wash": _with_alpha(theme.status_serious, 0.12),
+        "buy-color": theme.buy_color,
+        "categorical-0": theme.categorical[0],
+        "categorical-1": theme.categorical[1],
+        "categorical-2": theme.categorical[2],
+        "categorical-3": theme.categorical[3],
+        "categorical-4": theme.categorical[4],
+        "categorical-5": theme.categorical[5],
+        "categorical-6": theme.categorical[6],
+        "categorical-7": theme.categorical[7],
+        # Tooltip background: "30% transparent" per an earlier request, i.e.
+        # 70% opaque.
+        "tooltip-bg": _with_alpha(theme.surface, 0.7),
+        # Crosshair color at rest vs. while the mouse is held down.
+        "spike-faint": _with_alpha(theme.ink_muted, 0.15),
+        "spike-pressed": _with_alpha(theme.ink_muted, 0.7),
+        # Press-and-hold-on-a-Step-marker overlay lines: a vertical guide
+        # pinned to that step's exact bar (Step markers' own purple, so it
+        # visually ties back to the "i" glyph) and a horizontal "soft-red"
+        # line at that step's stop price (muted, not fully-saturated, since
+        # it's a passive reference line, not an alert).
+        "step-line-color": _with_alpha(theme.categorical[4], 0.55),
+        "stop-line-color": _with_alpha(theme.status_critical, 0.55),
+    }
 
-# Tooltip background: "30% transparent" per request, i.e. 70% opaque.
-TOOLTIP_BG = _with_alpha(SURFACE, 0.7)
 
-_MARKER_GLYPHS = {"arrow-up": "▲", "arrow-down": "▼", "x": "✕"}
+def _theme_css_block() -> str:
+    """The full :root custom-property block, covering both themes. System
+    preference (prefers-color-scheme) is the effective default whenever no
+    explicit choice has been made yet; an explicit [data-theme] attribute
+    (set by the settings toggle -- see _INTERACTION_SCRIPT) always wins over
+    it, in either direction, which is why both the media query AND both
+    [data-theme] rules redefine the exact same set of properties."""
+    light_vars = _theme_css_vars(LIGHT_THEME)
+    dark_vars = _theme_css_vars(DARK_THEME)
+
+    def block(vars_: dict[str, str]) -> str:
+        return "\n".join(f"      --{name}: {value};" for name, value in vars_.items())
+
+    return (
+        f"    :root {{\n{block(light_vars)}\n    }}\n"
+        f"    @media (prefers-color-scheme: dark) {{\n"
+        f"      :root {{\n{block(dark_vars)}\n      }}\n"
+        f"    }}\n"
+        f'    :root[data-theme="dark"] {{\n{block(dark_vars)}\n    }}\n'
+        f'    :root[data-theme="light"] {{\n{block(light_vars)}\n    }}'
+    )
+
+
+_MARKER_GLYPHS = {"arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle": "ⓘ"}
 
 # No modebar / no drag-zoom / no scroll-zoom -- revisit later per request.
 _CHART_CONFIG = {"displayModeBar": False, "scrollZoom": False, "doubleClick": False, "responsive": True}
@@ -61,6 +236,15 @@ _ZOOM_CONTROLS_HTML = (
     '<span class="qc-zoom-btn" data-zoom-action="in" title="Zoom in">+</span>'
     '<span class="qc-zoom-btn" data-zoom-action="out" title="Zoom out">−</span>'
     '<span class="qc-zoom-btn" data-zoom-action="reset" title="Reset zoom">Reset</span>'
+    "</div>"
+)
+
+# Price-chart-only Line/Candles view toggle (see the price/candlestick trace
+# pair in _price_figure and the viewToggle wiring in _INTERACTION_SCRIPT).
+_VIEW_TOGGLE_HTML = (
+    '<div class="qc-view-toggle">'
+    '<span class="qc-view-btn qc-view-btn--active" data-view="line">Line</span>'
+    '<span class="qc-view-btn" data-view="candles">Candles</span>'
     "</div>"
 )
 
@@ -102,13 +286,22 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8" />
 <title>{title}</title>
 <style>
+{theme_css}
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0;
-    padding: 32px 16px 64px;
-    background: #f9f9f7;
+    /* Left padding is bigger than the other three sides on purpose -- it
+       reserves a guaranteed gutter for the header logo, which sits OUTSIDE
+       every card via .header-logo's negative (right:100%) position. With
+       symmetric padding, that reserved space came entirely from whatever
+       margin happened to fall between the (centered, max-width:1188px)
+       cards and the viewport edge -- fine on an ultra-wide window, but on a
+       typical ~1440px-wide browser window it left only a few px of
+       clearance, so the logo rendered flush against the browser's edge. */
+    padding: 32px 16px 64px 112px;
+    background: var(--page-bg);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    color: #0b0b0b;
+    color: var(--ink-primary);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -116,10 +309,10 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   .card {{
     width: 100%;
     max-width: 1188px;
-    background: #fcfcfb;
+    background: var(--surface);
     border-radius: 20px;
-    border: 1px solid rgba(11,11,11,0.08);
-    box-shadow: 0 1px 3px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.04);
+    border: 1px solid var(--wash-2);
+    box-shadow: var(--shadow);
     padding: 24px 28px;
     margin-bottom: 20px;
   }}
@@ -130,10 +323,20 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     user-select: none;
     -webkit-user-select: none;
   }}
+  /* Plotly picks this rect's cursor class (cursor-ew-resize here) from the
+     x/y axis fixedrange settings alone, regardless of dragmode -- so it
+     shows the same "<->" resize cursor whether or not panning is actually
+     active. Overridden here with higher selector specificity than Plotly's
+     own single-class rule so it doesn't fight our own axis-drag-zoom cursor
+     logic (that's set directly on the graph div, outside this rect, over
+     the axis-label margins only). */
+  .qc-chart-card[data-qc-mode="hover"] .nsewdrag.drag {{
+    cursor: pointer !important;
+  }}
   .card-title {{
     font-size: 16px;
     font-weight: 700;
-    color: #52514e;
+    color: var(--ink-secondary);
     letter-spacing: 0.01em;
     margin-bottom: 10px;
   }}
@@ -141,6 +344,11 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
+  }}
+  .qc-card-header-controls {{
+    display: flex;
+    align-items: center;
     gap: 12px;
   }}
   .qc-zoom-controls {{
@@ -155,21 +363,160 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     min-width: 28px;
     height: 28px;
     padding: 0 10px;
-    background: rgba(11,11,11,0.04);
-    border: 1px solid rgba(11,11,11,0.08);
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
     border-radius: 999px;
     font-size: 13px;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    color: #52514e;
+    color: var(--ink-secondary);
     cursor: pointer;
     user-select: none;
   }}
-  .qc-zoom-btn:hover {{ background: rgba(11,11,11,0.08); }}
-  .qc-zoom-btn:active {{ background: rgba(11,11,11,0.14); }}
-  .header-card {{ padding: 28px 28px 24px; }}
-  .header-symbol {{ font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }}
-  .header-strategy {{ font-size: 16px; color: #52514e; margin-top: 4px; }}
-  .header-meta {{ font-size: 13px; color: #898781; margin-top: 10px; }}
+  .qc-zoom-btn:hover {{ background: var(--wash-2); }}
+  .qc-zoom-btn:active {{ background: var(--wash-4); }}
+  .qc-view-toggle {{
+    display: flex;
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
+    border-radius: 999px;
+    padding: 2px;
+    margin-bottom: 10px;
+  }}
+  .qc-view-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--ink-muted);
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-view-btn:hover {{ color: var(--ink-secondary); }}
+  .qc-view-btn--active {{
+    background: var(--surface);
+    color: var(--ink-primary);
+    box-shadow: 0 1px 2px var(--wash-4);
+  }}
+  .header-card {{
+    padding: 26px 30px 34px;
+    position: relative;
+    background: var(--header-bg);
+    border: 1px solid var(--wash-4);
+  }}
+  .header-wrap {{ position: relative; width: 100%; max-width: 1188px; }}
+  .header-logo {{
+    position: absolute;
+    right: 100%;
+    margin-right: 24px;
+    top: 46px;
+    height: 62px;
+    width: auto;
+    /* The logo is a raster PNG (dark ink baked into the pixels), not
+       CSS-colorable the way hand-written HTML/SVG here is -- inverting it
+       in dark mode is the one CSS-only way to keep it visible against a
+       dark surface without needing a second logo asset. */
+    filter: var(--logo-filter, none);
+  }}
+  .header-row {{ display: flex; align-items: center; gap: 28px; }}
+  .header-identity {{ flex: 1 1 auto; min-width: 0; }}
+  .header-kicker {{
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-bottom: 6px;
+  }}
+  .header-headline-line {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .header-headline {{ font-size: 28px; font-weight: 700; letter-spacing: -0.01em; color: var(--ink-primary); }}
+  .header-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background: var(--wash-2);
+    border-radius: 999px;
+    padding: 4px 12px 4px 4px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+  }}
+  .header-pill-icon {{
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--ink-primary);
+    color: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 800;
+    flex: none;
+    letter-spacing: -0.02em;
+  }}
+  .header-meta {{ font-size: 13px; color: var(--ink-muted); margin-top: 9px; }}
+  .header-config-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }}
+  .header-config-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--wash-5);
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+  }}
+  .header-config-pill-key {{ font-weight: 500; opacity: 0.7; }}
+  .header-config-pill--has-info {{ cursor: help; }}
+  .header-divider {{ width: 1px; align-self: stretch; background: var(--wash-4); flex: none; }}
+  .header-performance {{
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    min-width: 220px;
+  }}
+  .header-perf-label {{
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }}
+  .header-perf-main {{ display: flex; align-items: center; gap: 10px; }}
+  .header-sparkline {{ flex: none; display: block; }}
+  .header-perf-value {{
+    font-size: 32px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }}
+  .header-perf-secondary {{ font-size: 13px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }}
+  .header-perf-secondary b {{ color: var(--ink-primary); font-weight: 600; }}
+  .header-vs-chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .header-generated-tag {{
+    position: absolute;
+    right: 30px;
+    bottom: 10px;
+    font-size: 10.5px;
+    color: var(--ink-muted);
+    opacity: 0.75;
+  }}
   .legend-row {{
     display: flex;
     flex-wrap: wrap;
@@ -180,12 +527,12 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    background: rgba(11,11,11,0.04);
-    border: 1px solid rgba(11,11,11,0.08);
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
     border-radius: 999px;
     padding: 5px 12px 5px 8px;
     font-size: 12px;
-    color: #52514e;
+    color: var(--ink-secondary);
     line-height: 1;
   }}
   .legend-swatch {{
@@ -200,33 +547,33 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     flex: none;
   }}
   .table-wrap {{
-    border-radius: 14px;
+    border-radius: 8px;
     overflow: hidden;
-    border: 1.5px solid rgba(11,11,11,0.30);
+    border: 1.5px solid var(--wash-6);
   }}
   .qc-tooltip {{
     position: fixed;
     z-index: 9999;
     pointer-events: none;
     display: none;
-    background: {tooltip_bg};
-    border: 1px solid rgba(11,11,11,0.10);
+    background: var(--tooltip-bg);
+    border: 1px solid var(--wash-3);
     border-radius: 10px;
     padding: 8px 12px;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 12.5px;
-    color: #0b0b0b;
-    box-shadow: 0 4px 16px rgba(11,11,11,0.14);
+    color: var(--ink-primary);
+    box-shadow: 0 4px 16px var(--wash-4);
     line-height: 1.6;
     white-space: nowrap;
   }}
   .qc-tooltip-date {{
     font-weight: 700;
     font-size: 12px;
-    color: #52514e;
+    color: var(--ink-secondary);
     margin-bottom: 5px;
     padding-bottom: 5px;
-    border-bottom: 1px solid rgba(11,11,11,0.10);
+    border-bottom: 1px solid var(--wash-3);
   }}
   .qc-tooltip-row {{
     display: flex;
@@ -234,6 +581,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     align-items: flex-start;
   }}
   .qc-tooltip-row + .qc-tooltip-row {{ margin-top: 3px; }}
+  .qc-tooltip-trade-header {{
+    font-weight: 600;
+    color: var(--ink-secondary);
+    margin-bottom: 3px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--wash-2);
+  }}
   .qc-tooltip-swatch {{
     width: 9px;
     height: 9px;
@@ -254,6 +608,133 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border-left-width: 1.5px;
     border-left-style: dashed;
   }}
+  .qc-crosshair-h {{
+    position: fixed;
+    z-index: 9998;
+    pointer-events: none;
+    display: none;
+    height: 0;
+    border-top-width: 1.5px;
+    border-top-style: dashed;
+  }}
+  .qc-axis-badge {{
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    display: none;
+    background: var(--ink-primary);
+    color: var(--surface);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }}
+  .qc-step-vline {{
+    position: fixed;
+    z-index: 9998;
+    pointer-events: none;
+    display: none;
+    width: 0;
+    border-left-width: 1.5px;
+    border-left-style: dashed;
+    border-left-color: var(--step-line-color);
+  }}
+  .qc-stopline {{
+    position: fixed;
+    z-index: 9998;
+    pointer-events: none;
+    display: none;
+    height: 0;
+    border-top-width: 1.5px;
+    border-top-style: dashed;
+    border-top-color: var(--stop-line-color);
+  }}
+  .qc-axis-badge-stop {{
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    display: none;
+    background: var(--status-critical);
+    color: var(--surface);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }}
+  .qc-settings-gear {{
+    position: fixed;
+    left: 24px;
+    bottom: 24px;
+    z-index: 10000;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 1px solid var(--wash-3);
+    box-shadow: var(--shadow);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    cursor: pointer;
+    user-select: none;
+    color: var(--ink-secondary);
+  }}
+  .qc-settings-gear:hover {{ color: var(--ink-primary); }}
+  .qc-settings-popover {{
+    position: fixed;
+    left: 24px;
+    bottom: 78px;
+    z-index: 10000;
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--wash-3);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    padding: 16px;
+    width: 240px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }}
+  .qc-settings-popover--open {{ display: block; }}
+  .qc-settings-title {{
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-bottom: 10px;
+  }}
+  .qc-appearance-toggle {{
+    display: flex;
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }}
+  .qc-appearance-btn {{
+    flex: 1 1 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    border-radius: 999px;
+    font-size: 14px;
+    color: var(--ink-muted);
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-appearance-btn:hover {{ color: var(--ink-secondary); }}
+  .qc-appearance-btn--text {{ font-size: 11.5px; font-weight: 600; }}
+  .qc-appearance-btn--active {{
+    background: var(--surface);
+    color: var(--ink-primary);
+    box-shadow: 0 1px 2px var(--wash-4);
+  }}
 </style>
 </head>
 <body>
@@ -261,6 +742,22 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 {cards}
 <div class="qc-tooltip" id="qc-tooltip"></div>
 <div class="qc-crosshair" id="qc-crosshair"></div>
+<div class="qc-crosshair-h" id="qc-crosshair-h"></div>
+<div class="qc-axis-badge" id="qc-axis-badge-x"></div>
+<div class="qc-axis-badge" id="qc-axis-badge-y"></div>
+<div class="qc-step-vline" id="qc-step-vline"></div>
+<div class="qc-stopline" id="qc-stopline"></div>
+<div class="qc-axis-badge-stop" id="qc-axis-badge-stop"></div>
+<div class="qc-settings-gear" id="qc-settings-gear" title="Settings">&#9881;</div>
+<div class="qc-settings-popover" id="qc-settings-popover">
+  <div class="qc-settings-title">Appearance</div>
+  <div class="qc-appearance-toggle" id="qc-appearance-toggle">
+    <span class="qc-appearance-btn" data-appearance="light" title="Light">&#9728;</span>
+    <span class="qc-appearance-btn qc-appearance-btn--text" data-appearance="system" title="Match system setting">Auto</span>
+    <span class="qc-appearance-btn" data-appearance="dark" title="Dark">&#9790;</span>
+  </div>
+</div>
+<script>window.QC_THEME_DATA = {theme_data};</script>
 <script>{interaction_script}</script>
 </body>
 </html>
@@ -306,10 +803,125 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 # silently undefined until that's decoded back into a typed array.
 _INTERACTION_SCRIPT = r"""
 (function () {
+  // ---- Appearance: Light / Dark / System (see .qc-settings-gear/-popover)
+  // Runs FIRST, before anything else in this script, to correct every
+  // chart's colors as soon as possible if the resolved theme is dark --
+  // each chart's own <script> tag (auto-generated by Plotly.py's
+  // fig.to_html()) already ran once in light mode by the time this tag
+  // executes further down the page, so a fully flash-free dark load isn't
+  // achievable without changing how charts are embedded; this just keeps
+  // that flash as short as possible. The page's own CSS (cards, header,
+  // tooltip, etc.) reacts to the [data-theme] attribute set below with no
+  // JS involved at all -- only the Plotly figures themselves need this,
+  // since Plotly bakes color values into each one's own JSON rather than
+  // reading them from CSS.
+  var THEME_KEY = "qc-appearance";
+
+  function storedAppearance() {
+    try { return window.localStorage.getItem(THEME_KEY) || "system"; } catch (e) { return "system"; }
+  }
+  function systemPrefersDark() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  function resolveTheme(appearance) {
+    if (appearance === "dark" || appearance === "light") return appearance;
+    return systemPrefersDark() ? "dark" : "light";
+  }
+
+  function applyChartsForTheme(theme) {
+    var byId = window.QC_THEME_DATA && window.QC_THEME_DATA[theme];
+    if (!byId) return;
+    Object.keys(byId).forEach(function (divId) {
+      var gd = document.getElementById(divId);
+      if (!gd) return;
+      var fig = byId[divId];
+      // Preserve the user's current Line/Candles toggle -- the embedded
+      // theme JSON only carries each trace's ORIGINAL default visibility
+      // from when the figure was first built, not whatever's since been
+      // toggled interactively (see the Line/Candles wiring further down).
+      if (gd.data) {
+        var visibleByName = {};
+        gd.data.forEach(function (t) { if (typeof t.name === "string") visibleByName[t.name] = t.visible; });
+        fig.data.forEach(function (t) {
+          if (typeof t.name === "string" && t.name in visibleByName) t.visible = visibleByName[t.name];
+        });
+      }
+      // Preserve the user's current zoom/pan -- Plotly.react resets an
+      // axis to autorange whenever the incoming layout doesn't specify an
+      // explicit range, which would otherwise silently undo any zoom that
+      // was active before toggling themes.
+      if (gd._fullLayout) {
+        ["xaxis", "yaxis"].forEach(function (axis) {
+          var current = gd._fullLayout[axis];
+          if (current && current.range) {
+            fig.layout[axis] = fig.layout[axis] || {};
+            fig.layout[axis].range = current.range.slice();
+            fig.layout[axis].autorange = false;
+          }
+        });
+      }
+      Plotly.react(gd, fig.data, fig.layout);
+      // Table cards' declared height is a guess corrected after the fact
+      // by measuring real rendered content (see fitTableHeight below) --
+      // re-run it after a theme swap in case anything shifted.
+      if (divId.indexOf("qc-table-") === 0) fitTableHeight(gd);
+    });
+  }
+
+  function applyAppearance(appearance) {
+    var theme = resolveTheme(appearance);
+    document.documentElement.setAttribute("data-theme", theme);
+    applyChartsForTheme(theme);
+    document.querySelectorAll(".qc-appearance-btn").forEach(function (btn) {
+      btn.classList.toggle("qc-appearance-btn--active", btn.getAttribute("data-appearance") === appearance);
+    });
+  }
+
+  applyAppearance(storedAppearance());
+
+  // Live-follow the OS setting while "system" is selected, so flipping the
+  // OS theme updates the report without needing a reload.
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
+      if (storedAppearance() === "system") applyAppearance("system");
+    });
+  }
+
+  document.querySelectorAll(".qc-appearance-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var appearance = btn.getAttribute("data-appearance");
+      try { window.localStorage.setItem(THEME_KEY, appearance); } catch (e) { /* private browsing, etc. */ }
+      applyAppearance(appearance);
+    });
+  });
+
+  var settingsGear = document.getElementById("qc-settings-gear");
+  var settingsPopover = document.getElementById("qc-settings-popover");
+  settingsGear.addEventListener("click", function (e) {
+    e.stopPropagation();
+    settingsPopover.classList.toggle("qc-settings-popover--open");
+  });
+  document.addEventListener("click", function (e) {
+    if (settingsPopover.classList.contains("qc-settings-popover--open")
+        && !settingsPopover.contains(e.target) && e.target !== settingsGear) {
+      settingsPopover.classList.remove("qc-settings-popover--open");
+    }
+  });
+
   var tooltip = document.getElementById("qc-tooltip");
   var crosshair = document.getElementById("qc-crosshair");
-  var SPIKE_FAINT = "__SPIKE_FAINT__";
-  var SPIKE_PRESSED = "__SPIKE_PRESSED__";
+  var crosshairH = document.getElementById("qc-crosshair-h");
+  var axisBadgeX = document.getElementById("qc-axis-badge-x");
+  var axisBadgeY = document.getElementById("qc-axis-badge-y");
+  var stepVLine = document.getElementById("qc-step-vline");
+  var stopLine = document.getElementById("qc-stopline");
+  var axisBadgeStop = document.getElementById("qc-axis-badge-stop");
+  var SPIKE_FAINT = "var(--spike-faint)";
+  var SPIKE_PRESSED = "var(--spike-pressed)";
+  // Mirrors _MARKER_GLYPHS in the Python side (used for the chart legend) so
+  // the tooltip's marker rows read the same shape as the marker they refer to,
+  // instead of a plain dot that doesn't distinguish buy from sell.
+  var MARKER_GLYPHS = { "arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle": "ⓘ" };
 
   function fmtValue(value, spec) {
     if (value === null || value === undefined || isNaN(value)) return "N/A";
@@ -359,6 +971,16 @@ _INTERACTION_SCRIPT = r"""
     return trace.__qcY;
   }
 
+  function ohlcCache(trace) {
+    if (!trace.__qcOhlc) {
+      trace.__qcOhlc = {
+        open: decodeArray(trace.open), high: decodeArray(trace.high),
+        low: decodeArray(trace.low), close: decodeArray(trace.close),
+      };
+    }
+    return trace.__qcOhlc;
+  }
+
   function nearestIndex(xsMs, targetMs) {
     var lo = 0, hi = xsMs.length - 1;
     while (lo < hi) {
@@ -375,38 +997,140 @@ _INTERACTION_SCRIPT = r"""
     return MONTH_NAMES[d.getUTCMonth()] + " " + d.getUTCDate() + ", " + d.getUTCFullYear();
   }
 
+  var DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  // X-axis crosshair badge format -- deliberately terser than fmtDate's
+  // tooltip-header date (e.g. "Wed 1 Jun '26"), since this sits in a small
+  // fixed rectangle right under the axis rather than a tooltip with room to
+  // spare.
+  function fmtAxisDate(ms) {
+    var d = new Date(ms);
+    var year = String(d.getUTCFullYear()).slice(-2);
+    return DAY_NAMES[d.getUTCDay()] + " " + d.getUTCDate() + " " + MONTH_NAMES[d.getUTCMonth()] + " '" + year;
+  }
+
+  // Y-axis crosshair badge format -- the axis itself may be set to a percent
+  // tickformat (e.g. Drawdown's ".0%"), which fmtValue alone doesn't know
+  // about (it only sees a trace's own value_format, not the axis). Falls
+  // back to fmtValue's plain comma-grouped decimal, prefixed with whatever
+  // tickprefix that axis itself uses (e.g. "$" on Price/Equity, see
+  // _price_figure/_equity_figure) so the badge reads the same unit as the
+  // axis's own native tick labels instead of a separate static marker.
+  function fmtAxisValue(value, yaxis) {
+    var tickformat = (yaxis && yaxis.tickformat) || "";
+    var pctMatch = tickformat.match(/\.(\d+)%/);
+    if (pctMatch) return (value * 100).toFixed(Number(pctMatch[1])) + "%";
+    var prefix = (yaxis && yaxis.tickprefix) || "";
+    return prefix + fmtValue(value, null);
+  }
+
   function computeRows(gd, clientX) {
     var fullLayout = gd._fullLayout;
     var xa = fullLayout.xaxis;
     var rect = gd.getBoundingClientRect();
     var plotPx = clientX - rect.left - fullLayout._size.l;
     var targetMs = toMs(xa.p2d(plotPx));
+    // Figure-level meta (see _price_figure) -- undefined on the Equity/
+    // Drawdown charts, so slopeTraces/trades below are simply empty there.
+    var meta = gd.layout && gd.layout.meta;
+    var slopeTraces = (meta && meta.slopeTraces) || [];
     var rows = [];
     var dateMs = null;
+    // Bar POSITION (not a timestamp) of whichever trace is currently showing
+    // this symbol's price -- the price line or the candlestick, exactly one
+    // of which is visible at a time (see the Line/Candles toggle). Compared
+    // directly against each trade's startIdx/endIdx (also bar positions, set
+    // in _price_figure) to decide "is this bar inside an open trade" without
+    // ever needing dates/ms to agree between Python and however Plotly
+    // serialized them.
+    var priceIdx = null, priceValue = null;
+    // Any visible "Sell*" marker (signal/stop-loss/trailing-stop) within the
+    // proximity window below already has its own gain%/profit line built
+    // into its hovertext (see hover_exit) -- showing the separate "Unrealized P&L"
+    // section too would just repeat the same two numbers right next to it.
+    var sawSellMarker = false;
+    // Set when a "Step" or "Buy" marker (with a fixed stop-loss configured)
+    // is in range -- drives the press-and-hold soft-red stop-price line +
+    // vertical guide (see render()). Same mechanism either way: a stepped
+    // trailing stop's current level, or a trade's fixed initial stop.
+    var stopInfo = null;
     gd.data.forEach(function (trace) {
+      // Toggled off by the Line/Candles view switch (see viewToggle) --
+      // Plotly still keeps a visible:false trace in gd.data, just doesn't
+      // draw it, so it has to be explicitly skipped here too.
+      if (trace.visible === false) return;
       if (!trace.x || !trace.x.length) return;
       var xsMs = xMsCache(trace);
       var idx = nearestIndex(xsMs, targetMs);
       if (dateMs === null) dateMs = xsMs[idx];
-      if (trace.mode === "markers") {
-        var distPx = Math.abs(xa.d2p(trace.x[idx]) - plotPx);
-        if (distPx > 20) return;
+      if (trace.type === "candlestick") {
+        var ohlc = ohlcCache(trace);
+        priceIdx = idx;
+        priceValue = ohlc.close[idx];
+        rows.push({
+          ohlc: true,
+          color: ohlc.close[idx] >= ohlc.open[idx] ? "var(--status-good)" : "var(--status-critical)",
+          name: trace.name,
+          open: ohlc.open[idx], high: ohlc.high[idx], low: ohlc.low[idx], close: ohlc.close[idx],
+          format: trace.meta,
+        });
+      } else if (trace.mode && trace.mode.indexOf("markers") !== -1) {
+        // A pixel-distance cutoff here is scale-dependent -- fine zoomed in,
+        // but on a fully-zoomed-out multi-decade chart 20px can span months,
+        // pulling in a buy/sell that's nowhere near the hovered date. A fixed
+        // calendar-day window stays meaningful at any zoom level.
+        var distDays = Math.abs(xsMs[idx] - targetMs) / 86400000;
+        if (distDays > 2) return;
+        if (typeof trace.name === "string" && trace.name.slice(0, 4) === "Sell") sawSellMarker = true;
+        if ((trace.name === "Step" || trace.name === "Buy") && trace.customdata) {
+          var stopLevel = decodeArray(trace.customdata)[idx];
+          if (stopLevel !== null && stopLevel !== undefined && !isNaN(stopLevel)) {
+            stopInfo = { dateMs: xsMs[idx], stopLevel: stopLevel };
+          }
+        }
         rows.push({
           marker: true,
+          symbol: (trace.marker && trace.marker.symbol) || "circle",
           color: (trace.marker && trace.marker.color) || "#898781",
           text: (trace.hovertext && trace.hovertext[idx]) || "",
         });
       } else {
-        rows.push({
+        var ys = yCache(trace);
+        var value = ys[idx];
+        if (typeof trace.name === "string" && trace.name.slice(-6) === " price") {
+          priceIdx = idx;
+          priceValue = value;
+        }
+        var row = {
           marker: false,
           color: (trace.line && trace.line.color) || "#898781",
           name: trace.name,
-          value: yCache(trace)[idx],
+          value: value,
           format: trace.meta,
-        });
+        };
+        if (slopeTraces.indexOf(trace.name) !== -1 && idx > 0) {
+          var prev = ys[idx - 1];
+          if (prev !== null && prev !== undefined && !isNaN(prev) && !isNaN(value)) {
+            row.slope = value - prev;
+          }
+        }
+        rows.push(row);
       }
     });
-    return { rows: rows, dateMs: dateMs };
+    var tradeInfo = null;
+    var trades = meta && meta.trades;
+    if (!sawSellMarker && priceIdx !== null && priceValue !== null && !isNaN(priceValue) && trades && trades.length) {
+      for (var i = 0; i < trades.length; i++) {
+        var tr = trades[i];
+        if (priceIdx >= tr.startIdx && priceIdx <= tr.endIdx) {
+          tradeInfo = {
+            gainPercent: (priceValue - tr.entryPrice) / tr.entryPrice * 100,
+            profit: (priceValue - tr.entryPrice) * tr.shares,
+          };
+          break;
+        }
+      }
+    }
+    return { rows: rows, dateMs: dateMs, tradeInfo: tradeInfo, stopInfo: stopInfo };
   }
 
   function buildRows(result) {
@@ -416,13 +1140,36 @@ _INTERACTION_SCRIPT = r"""
     }
     result.rows.forEach(function (r) {
       if (r.marker) {
+        var glyph = MARKER_GLYPHS[r.symbol] || "●";
         html += '<div class="qc-tooltip-row"><span class="qc-tooltip-dot" style="color:' + r.color +
-          ';">●</span><span>' + r.text + "</span></div>";
-      } else {
+          ';">' + glyph + "</span><span>" + r.text + "</span></div>";
+      } else if (r.ohlc) {
         html += '<div class="qc-tooltip-row"><span class="qc-tooltip-swatch" style="background:' + r.color +
-          ';"></span><span>' + (r.name || "") + ": <b>" + fmtValue(r.value, r.format) + "</b></span></div>";
+          ';"></span><span>O ' + fmtValue(r.open, r.format) + ' &nbsp;H ' + fmtValue(r.high, r.format) +
+          ' &nbsp;L ' + fmtValue(r.low, r.format) + ' &nbsp;C <b>' + fmtValue(r.close, r.format) +
+          "</b></span></div>";
+      } else {
+        var slopeHtml = "";
+        if (r.slope !== undefined && r.slope !== null && !isNaN(r.slope)) {
+          var slopeSign = r.slope >= 0 ? "+" : "-";
+          slopeHtml = ' <span style="color:var(--ink-muted)">(slope ' + slopeSign +
+            fmtValue(Math.abs(r.slope), r.format) + ")</span>";
+        }
+        html += '<div class="qc-tooltip-row"><span class="qc-tooltip-swatch" style="background:' + r.color +
+          ';"></span><span>' + (r.name || "") + ": <b>" + fmtValue(r.value, r.format) + "</b>" + slopeHtml +
+          "</span></div>";
       }
     });
+    if (result.tradeInfo) {
+      var ti = result.tradeInfo;
+      var tradeColor = ti.gainPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+      var gainSign = ti.gainPercent >= 0 ? "+" : "";
+      var profitSign = ti.profit >= 0 ? "+$" : "-$";
+      html += '<div class="qc-tooltip-trade-header" style="margin-top:6px;">Unrealized P&amp;L</div>' +
+        '<div class="qc-tooltip-row"><b style="color:' + tradeColor + '">' + gainSign +
+        ti.gainPercent.toFixed(1) + '%</b>&nbsp;&nbsp;<b style="color:' + tradeColor + '">' + profitSign +
+        fmtValue(Math.abs(ti.profit), null) + "</b></div>";
+    }
     return html;
   }
 
@@ -436,6 +1183,12 @@ _INTERACTION_SCRIPT = r"""
   function hideOverlays() {
     tooltip.style.display = "none";
     crosshair.style.display = "none";
+    crosshairH.style.display = "none";
+    axisBadgeX.style.display = "none";
+    axisBadgeY.style.display = "none";
+    stepVLine.style.display = "none";
+    stopLine.style.display = "none";
+    axisBadgeStop.style.display = "none";
   }
 
   // Only meaningful for the Price chart (mode="hover"): once its visible
@@ -454,29 +1207,127 @@ _INTERACTION_SCRIPT = r"""
   function render(entry, clientX, clientY) {
     var showInfo = entry.pressed || (entry.mode === "hover" && isZoomed(entry));
     var rect = entry.gd.getBoundingClientRect();
+    // Full "+" crosshair: both lines span the whole chart card (axis-label
+    // margins included), same as the vertical line always has -- faint at
+    // rest, opaque once showInfo (pressed, or hover-while-zoomed on Price).
     crosshair.style.left = clientX + "px";
     crosshair.style.top = rect.top + "px";
     crosshair.style.height = rect.height + "px";
     crosshair.style.borderLeftColor = showInfo ? SPIKE_PRESSED : SPIKE_FAINT;
     crosshair.style.display = "block";
+    crosshairH.style.top = clientY + "px";
+    crosshairH.style.left = rect.left + "px";
+    crosshairH.style.width = rect.width + "px";
+    crosshairH.style.borderTopColor = showInfo ? SPIKE_PRESSED : SPIKE_FAINT;
+    crosshairH.style.display = "block";
 
     if (!showInfo) {
       tooltip.style.display = "none";
+      axisBadgeX.style.display = "none";
+      axisBadgeY.style.display = "none";
+      stepVLine.style.display = "none";
+      stopLine.style.display = "none";
+      axisBadgeStop.style.display = "none";
       return;
     }
+
+    var fullLayout = entry.gd._fullLayout;
     var result = computeRows(entry.gd, clientX);
+
+    // X/Y axis value badges -- shown whenever showInfo is true regardless of
+    // whether any trace has data under the cursor, unlike the tooltip below
+    // (which needs actual row data to be worth showing). The X badge uses
+    // result.dateMs (the same nearest-BAR date the tooltip's own header
+    // shows), not a raw cursor-to-date conversion -- using the raw pixel
+    // position here previously showed a date up to a full bar off from the
+    // tooltip's own header whenever the cursor sat left of a bar's exact
+    // center, which nearestIndex() still snaps to that bar. The Y badge
+    // stays a continuous, unsnapped value on purpose -- it's meant to read
+    // off the exact pixel height under the cursor, not off any one trace's
+    // value.
+    if (result.dateMs !== null) {
+      axisBadgeX.textContent = fmtAxisDate(result.dateMs);
+      axisBadgeX.style.left = clientX + "px";
+      // Clears Plotly's own tick-label rows below the plot -- a zoomed-in
+      // date axis can draw TWO rows there (e.g. "Mar 26" plus a "2023" year
+      // row underneath it), and a too-small gap here sat right on top of
+      // that second row.
+      axisBadgeX.style.top = (rect.top + fullLayout._size.t + fullLayout._size.h + 22) + "px";
+      axisBadgeX.style.transform = "translate(-50%, 0)";
+      axisBadgeX.style.display = "block";
+    } else {
+      axisBadgeX.style.display = "none";
+    }
+    var plotPxY = clientY - rect.top - fullLayout._size.t;
+    var yValue = fullLayout.yaxis.p2d(plotPxY);
+    axisBadgeY.textContent = fmtAxisValue(yValue, fullLayout.yaxis);
+    axisBadgeY.style.left = (rect.left + fullLayout._size.l) + "px";
+    axisBadgeY.style.top = clientY + "px";
+    axisBadgeY.style.transform = "translate(-100%, -50%)";
+    axisBadgeY.style.display = "block";
+
     if (!result.rows.length) {
       tooltip.style.display = "none";
+      stepVLine.style.display = "none";
+      stopLine.style.display = "none";
+      axisBadgeStop.style.display = "none";
       return;
     }
     tooltip.innerHTML = buildRows(result);
+
+    // Press-and-hold on (or near) a "Step" marker OR a "Buy" marker whose
+    // trade has a fixed stop-loss: pin a vertical guide to that exact bar
+    // and a horizontal soft-red line at the stop price, plus a red Y-axis
+    // badge with the actual stop price (same treatment as the black
+    // current-price badge), so it's visually obvious both WHERE and AT WHAT
+    // PRICE the stop sat. Gated on entry.pressed specifically (not just
+    // showInfo, which the Price chart can also satisfy from plain hover
+    // once zoomed in) -- this is a press-and-hold-only affordance.
+    if (entry.pressed && result.stopInfo) {
+      var fl = entry.gd._fullLayout;
+      var xPx = fl.xaxis.d2p(new Date(result.stopInfo.dateMs));
+      var yPx = fl.yaxis.d2p(result.stopInfo.stopLevel);
+      stepVLine.style.left = (rect.left + fl._size.l + xPx) + "px";
+      stepVLine.style.top = (rect.top + fl._size.t) + "px";
+      stepVLine.style.height = fl._size.h + "px";
+      stepVLine.style.display = "block";
+      stopLine.style.left = (rect.left + fl._size.l) + "px";
+      stopLine.style.width = fl._size.w + "px";
+      stopLine.style.top = (rect.top + fl._size.t + yPx) + "px";
+      stopLine.style.display = "block";
+      axisBadgeStop.textContent = fmtAxisValue(result.stopInfo.stopLevel, fl.yaxis);
+      axisBadgeStop.style.left = (rect.left + fl._size.l) + "px";
+      axisBadgeStop.style.top = (rect.top + fl._size.t + yPx) + "px";
+      axisBadgeStop.style.transform = "translate(-100%, -50%)";
+      axisBadgeStop.style.display = "block";
+    } else {
+      stepVLine.style.display = "none";
+      stopLine.style.display = "none";
+      axisBadgeStop.style.display = "none";
+    }
     // position:fixed wants viewport-relative coordinates (clientX/Y), not
     // page-relative (pageX/Y) -- using pageX/Y here previously meant the
     // tooltip landed further and further off from the cursor the more the
     // page was scrolled before the interaction even started.
-    tooltip.style.left = clientX + 16 + "px";
-    tooltip.style.top = clientY - 12 + "px";
+    //
+    // Default placement is right and above the cursor, but that can run the
+    // tooltip off any edge of the viewport depending on where the cursor is
+    // (e.g. bottom-right corner of the screen) -- so it's measured off-screen
+    // first, then flipped to whichever side of the cursor actually has room,
+    // and clamped as a last resort so it's never partly unreadable.
+    tooltip.style.left = "-9999px";
+    tooltip.style.top = "0px";
     tooltip.style.display = "block";
+    var tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var left = clientX + 16;
+    if (left + tw > vw - 4) left = clientX - tw - 16;
+    if (left < 4) left = 4;
+    var top = clientY - th - 12;
+    if (top < 4) top = clientY + 16;
+    if (top + th > vh - 4) top = vh - th - 4;
+    tooltip.style.left = left + "px";
+    tooltip.style.top = top + "px";
   }
 
   function entryAt(clientX, clientY) {
@@ -532,12 +1383,10 @@ _INTERACTION_SCRIPT = r"""
   // sliver of a much taller full-range y-scale. Only triggers when x itself
   // changed (guarded per entry below), so it never fights a deliberate
   // y-axis-margin drag, which only ever touches yaxis.range.
-  function fitYToVisibleX(gd) {
-    var xa = gd._fullLayout.xaxis;
-    var lo = toMs(xa.range[0]), hi = toMs(xa.range[1]);
+  function computeYRangeForXRange(gd, lo, hi) {
     var minY = Infinity, maxY = -Infinity;
     gd.data.forEach(function (trace) {
-      if (trace.mode === "markers" || !trace.x || !trace.x.length) return;
+      if (trace.mode && trace.mode.indexOf("markers") !== -1 || !trace.x || !trace.x.length) return;
       var xsMs = xMsCache(trace);
       var ys = yCache(trace);
       for (var i = 0; i < xsMs.length; i++) {
@@ -548,9 +1397,17 @@ _INTERACTION_SCRIPT = r"""
         if (y > maxY) maxY = y;
       }
     });
-    if (!isFinite(minY) || !isFinite(maxY)) return;
+    if (!isFinite(minY) || !isFinite(maxY)) return null;
     var pad = (maxY - minY) * 0.08 || Math.abs(maxY) * 0.05 || 1;
-    Plotly.relayout(gd, { "yaxis.range": [minY - pad, maxY + pad] });
+    return [minY - pad, maxY + pad];
+  }
+
+  function fitYToVisibleX(gd) {
+    var xa = gd._fullLayout.xaxis;
+    var lo = toMs(xa.range[0]), hi = toMs(xa.range[1]);
+    var yRange = computeYRangeForXRange(gd, lo, hi);
+    if (!yRange) return;
+    Plotly.relayout(gd, { "yaxis.range": yRange });
   }
 
   function attach(gd) {
@@ -574,7 +1431,10 @@ _INTERACTION_SCRIPT = r"""
     // spec -- and Plotly's own dragmode="pan" (Price chart only) is built on
     // that legacy mousedown, so calling preventDefault() here broke panning.
     gd.addEventListener("pointerdown", function (e) {
-      if (entry.mode === "hover") {
+      // Axis-margin drag-to-zoom only kicks in once already zoomed in -- at
+      // the default 100% view there's nothing meaningful to zoom out to, so
+      // it's not offered there (same rule that gates the plain-hover info).
+      if (entry.mode === "hover" && isZoomed(entry)) {
         var zone = axisZone(gd, e.clientX, e.clientY);
         if (zone) {
           var axisRange = gd._fullLayout[zone + "axis"].range;
@@ -599,7 +1459,22 @@ _INTERACTION_SCRIPT = r"""
     });
 
     if (mode === "hover") {
+      // dragmode starts at false (see _price_figure) -- at the fully-zoomed-
+      // out default view there's nothing to pan into, and leaving Plotly's
+      // native pan armed there was swallowing the press-and-hold tooltip
+      // gesture (its own mousedown handling took over the press even though
+      // the drag itself moved nothing). So pan is only armed once actually
+      // zoomed in, and disarmed again the moment a reset/zoom-out brings the
+      // view back to the full range -- toggled here on every relayout since
+      // that covers every way the range can change (buttons, axis-margin
+      // drag, double-click, native pan itself).
+      entry.panEnabled = false;
       gd.on("plotly_relayout", function () {
+        var zoomed = isZoomed(entry);
+        if (zoomed !== entry.panEnabled) {
+          entry.panEnabled = zoomed;
+          Plotly.relayout(gd, { dragmode: zoomed ? "pan" : false });
+        }
         if (entry.updatingY) return;
         var xa = gd._fullLayout.xaxis;
         var curXMs = [toMs(xa.range[0]), toMs(xa.range[1])];
@@ -608,6 +1483,71 @@ _INTERACTION_SCRIPT = r"""
         entry.updatingY = true;
         fitYToVisibleX(gd);
         setTimeout(function () { entry.updatingY = false; }, 0);
+      });
+
+      // Zooms in centered on a clicked point: a plain Plotly.relayout jump
+      // (no Plotly.animate -- the eased version felt laggy in practice).
+      // Also sets entry.updatingY/lastXRangeMs itself before calling
+      // relayout, since it already computes the correct Y range together
+      // with X in the same call -- without that, the plotly_relayout
+      // listener above sees X change and redundantly recomputes and
+      // re-relayouts Y a second time right after, which is most of what made
+      // this feel slow.
+      function zoomInAt(clientX, clientY, factor) {
+        var xa = gd._fullLayout.xaxis;
+        var rect = gd.getBoundingClientRect();
+        var plotPx = clientX - rect.left - gd._fullLayout._size.l;
+        var clickedMs = toMs(xa.p2d(plotPx));
+        var range = xa.range;
+        var lo = toMs(range[0]), hi = toMs(range[1]);
+        var newHalfWidth = (hi - lo) * factor / 2;
+        var newLo = clickedMs - newHalfWidth, newHi = clickedMs + newHalfWidth;
+        var layoutUpdate = {
+          "xaxis.range": [new Date(newLo).toISOString(), new Date(newHi).toISOString()],
+        };
+        var yRange = computeYRangeForXRange(gd, newLo, newHi);
+        if (yRange) layoutUpdate["yaxis.range"] = yRange;
+        entry.updatingY = true;
+        entry.lastXRangeMs = [newLo, newHi];
+        Plotly.relayout(gd, layoutUpdate).then(function () { entry.updatingY = false; });
+      }
+
+      // Double-click always zooms to exactly 1/5 of the current visible
+      // width, same flat 5x factor as right-click every time (no "first
+      // click is different" case) -- the only difference between the two
+      // gestures is needing two clicks instead of one.
+      //
+      // Detected from plain "click" events, not "dblclick" -- Plotly's own
+      // click handling (confirmed empirically) never lets a native dblclick
+      // reach this listener at all, even with config.doubleClick: false, so
+      // two clicks close together in both time and position are treated as
+      // one instead.
+      var lastClickTime = 0, lastClickX = 0, lastClickY = 0;
+      gd.addEventListener("click", function (e) {
+        var isDouble = e.timeStamp - lastClickTime < 400 &&
+          Math.abs(e.clientX - lastClickX) < 8 && Math.abs(e.clientY - lastClickY) < 8;
+        lastClickTime = e.timeStamp;
+        lastClickX = e.clientX;
+        lastClickY = e.clientY;
+        if (!isDouble || axisZone(gd, e.clientX, e.clientY)) return;
+        lastClickTime = 0;
+        zoomInAt(e.clientX, e.clientY, 0.2);
+      });
+
+      // Right-click always zooms to exactly 1/5 of the current visible
+      // width in one jump, centered on the clicked point -- a fast way to
+      // jump way into a spot without repeated double-clicking. Always the
+      // same 5x factor, every time, regardless of whether this is the first
+      // zoom from the default view or the hundredth -- unlike double-click's
+      // 50%-then-20% progression, there's no "first time is different" case
+      // here. The browser's own context menu is suppressed here since
+      // right-click is repurposed as this gesture; it's left alone over the
+      // axis-margin zones so those keep their normal drag-to-zoom behavior
+      // undisturbed.
+      gd.addEventListener("contextmenu", function (e) {
+        if (axisZone(gd, e.clientX, e.clientY)) return;
+        e.preventDefault();
+        zoomInAt(e.clientX, e.clientY, 0.2);
       });
     }
   }
@@ -627,15 +1567,20 @@ _INTERACTION_SCRIPT = r"""
       hideOverlays();
       return;
     }
-    if (entry.mode === "hover") {
+    if (entry.mode === "hover" && isZoomed(entry)) {
       var zone = axisZone(entry.gd, e.clientX, e.clientY);
       if (zone) {
         entry.gd.style.cursor = zone === "y" ? "ns-resize" : "ew-resize";
         hideOverlays();
         return;
       }
-      entry.gd.style.cursor = "";
     }
+    // Main plot area cursor is handled by the .nsewdrag.drag CSS rule above
+    // (Plotly derives its own cursor there from axis fixedrange, not
+    // dragmode, so it can't be corrected via inline style on this outer div
+    // at all -- see that rule's comment). Just clear any leftover
+    // axis-zone cursor here.
+    if (entry.mode === "hover") entry.gd.style.cursor = "";
     render(entry, e.clientX, e.clientY);
   });
 
@@ -674,11 +1619,79 @@ _INTERACTION_SCRIPT = r"""
     });
   });
 
+  // Line/Candles view toggle: finds the two traces by their " price"/
+  // " candles" name suffix (see _price_figure) rather than a fixed index,
+  // so this doesn't silently point at the wrong trace if the figure's trace
+  // order ever changes.
+  document.querySelectorAll(".qc-view-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var card = btn.closest(".qc-chart-card");
+      var gd = card && card.querySelector(".plotly-graph-div");
+      if (!gd) return;
+      var priceIdx = -1, candleIdx = -1;
+      gd.data.forEach(function (trace, i) {
+        if (typeof trace.name !== "string") return;
+        if (trace.name.slice(-6) === " price") priceIdx = i;
+        if (trace.name.slice(-8) === " candles") candleIdx = i;
+      });
+      if (priceIdx < 0 || candleIdx < 0) return;
+      var view = btn.getAttribute("data-view");
+      Plotly.restyle(gd, { visible: view === "line" }, [priceIdx]);
+      Plotly.restyle(gd, { visible: view === "candles" }, [candleIdx]);
+      card.querySelectorAll(".qc-view-btn").forEach(function (b) {
+        b.classList.toggle("qc-view-btn--active", b === btn);
+      });
+    });
+  });
+
+  // Header config pills (e.g. "Trailing"): press-and-hold shows the same
+  // explanation carried in the pill's own `title` attribute, instead of
+  // relying on a real dwell-timed :hover the rest of this report never
+  // uses -- consistent with the "press to reveal info" convention already
+  // established for candles/markers/step info. Reuses the shared
+  // #qc-tooltip element (it's just a plain fixed-position div, not
+  // exclusively owned by the chart interaction code above).
+  document.querySelectorAll(".header-config-pill--has-info").forEach(function (pill) {
+    var text = pill.getAttribute("title");
+    // Removed so a native browser tooltip can't also appear (on a real,
+    // lingering hover) and visually fight this custom one.
+    pill.removeAttribute("title");
+    var showing = false;
+    pill.addEventListener("pointerdown", function (e) {
+      showing = true;
+      tooltip.innerHTML = text;
+      // The shared tooltip's CSS is nowrap (right for the chart's short,
+      // single-line rows) -- this is a full sentence, so it needs to wrap
+      // into a paragraph instead of rendering as one giant unbroken line.
+      // Reset back to the CSS default on pointerup below, since these
+      // inline styles would otherwise linger and break the chart tooltip's
+      // own layout the next time it shows.
+      tooltip.style.whiteSpace = "normal";
+      tooltip.style.maxWidth = "280px";
+      tooltip.style.left = "-9999px";
+      tooltip.style.top = "0px";
+      tooltip.style.display = "block";
+      var tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+      var left = Math.min(Math.max(4, e.clientX - tw / 2), window.innerWidth - tw - 4);
+      var top = e.clientY - th - 14;
+      if (top < 4) top = e.clientY + 20;
+      tooltip.style.left = left + "px";
+      tooltip.style.top = top + "px";
+    });
+    window.addEventListener("pointerup", function () {
+      if (!showing) return;
+      showing = false;
+      tooltip.style.display = "none";
+      tooltip.style.whiteSpace = "";
+      tooltip.style.maxWidth = "";
+    });
+  });
+
   // Table cards (Configuration/Statistics) declare a height assuming every
   // row is exactly 28px, but Plotly expands any row whose cell text wraps
   // (e.g. a long "Worst Trade" summary) past that -- so the declared figure
   // height can undershoot the real content, landing the last row's
-  // hard-cornered cell rect inside .table-wrap's 14px rounded corner and
+  // hard-cornered cell rect inside .table-wrap's 8px rounded corner and
   // showing a straight edge through the curve. A fixed padding constant
   // either doesn't clear it (short) or leaves a visible gap on tables with
   // little/no wrapping (long, since it's added even when nothing wrapped) --
@@ -697,7 +1710,13 @@ _INTERACTION_SCRIPT = r"""
       if (bottom > maxBottom) maxBottom = bottom;
     });
     if (maxBottom <= 0) return;
-    var newHeight = Math.ceil(maxBottom) + 20;
+    var lastRowBottom = Math.ceil(maxBottom);
+    // Just enough clearance to keep the last row's square cell corners out of
+    // .table-wrap's 8px rounded-corner clip region (see .table-wrap CSS) --
+    // any more than that shows up as visible dead space between the last row
+    // and the card's rounded border, which is exactly the defect this was
+    // meant to avoid on the other end.
+    var newHeight = lastRowBottom + 9;
     var wrap = gd.closest(".table-wrap");
     // .table-wrap has no explicit height in its own CSS (it's meant to
     // auto-size to fit gd), but its computed height stays stuck at whatever
@@ -706,13 +1725,26 @@ _INTERACTION_SCRIPT = r"""
     // directly here rather than trusted to follow gd's new size on its own.
     Plotly.relayout(gd, { height: newHeight }).then(function () {
       gd.style.height = newHeight + "px";
-      if (wrap) wrap.style.height = newHeight + "px";
+      if (!wrap) return;
+      wrap.style.height = newHeight + "px";
+      // Plotly's table cell border only has per-COLUMN control (confirmed
+      // empirically -- a flat width/color array maps one entry per column,
+      // never per row), so there's no direct way to ask it not to draw the
+      // last row's own bottom gridline. Covering it with a plain rect in the
+      // card's own background color is the only reliable way to make it not
+      // appear, short of reimplementing table borders from scratch.
+      wrap.style.position = "relative";
+      var mask = document.createElement("div");
+      mask.style.cssText = "position:absolute; left:0; right:0; pointer-events:none; background:var(--surface);";
+      mask.style.top = (lastRowBottom - 1) + "px";
+      mask.style.height = (newHeight - lastRowBottom + 1) + "px";
+      wrap.appendChild(mask);
     });
   }
 
   document.querySelectorAll(".table-wrap .plotly-graph-div").forEach(fitTableHeight);
 })();
-""".replace("__SPIKE_FAINT__", SPIKE_FAINT).replace("__SPIKE_PRESSED__", SPIKE_PRESSED)
+"""
 
 
 class EquityChart:
@@ -730,50 +1762,105 @@ class EquityChart:
     while a button is held (press-and-hold), since they have no drag gesture
     of their own to conflict with. The Price chart also supports press-and-
     hold, but additionally shows the bubble on plain hover once its x-range is
-    actually zoomed in (dragmode="pan" is only enabled there, for the zoom
-    +/-/reset buttons and drag-to-pan -- see _price_figure) -- at its default,
-    fully-zoomed-out view a press is still required, same as the other two.
+    actually zoomed in -- dragmode only flips to "pan" at that point too (see
+    _INTERACTION_SCRIPT), since at the default, fully-zoomed-out view there's
+    nothing to pan into and a press there is still just the tooltip gesture,
+    same as the other two charts.
     """
 
     def __init__(self, result: BacktestResult) -> None:
         self.result = result
+        # Which Theme the figure-building methods below currently read
+        # colors from -- to_html() below builds the whole card list once per
+        # theme (light embedded directly, dark extracted as Plotly.react-
+        # ready JSON for the settings toggle), flipping this between the two
+        # builds rather than threading a theme param through every method.
+        self.theme = LIGHT_THEME
 
-    def to_html(self, path: Path, open_browser: bool = False) -> Path:
-        r = self.result
+    def _build_sections(
+        self,
+    ) -> tuple[list[tuple[str, go.Figure, list[tuple[str, str, str]]]], list[tuple[str, go.Figure]]]:
+        """Every Plotly figure in the report, built using whichever theme is
+        currently set on self.theme. Called twice by to_html() (once per
+        theme) since Plotly bakes color values into each figure's own JSON
+        at construction time -- there's no way to build one figure and
+        re-skin it after the fact the way the page's CSS can."""
         graph_sections: list[tuple[str, go.Figure, list[tuple[str, str, str]]]] = []
-
         price = self._price_figure()
         if price is not None:
             graph_sections.append(("Price", *price))
         graph_sections.append(("Equity", *self._equity_figure()))
         graph_sections.append(("Drawdown", *self._drawdown_figure()))
+        tables = [("Configuration", self._config_table()), ("Statistics", self._stats_table())]
+        return graph_sections, tables
 
+    def to_html(self, path: Path, open_browser: bool = False) -> Path:
+        r = self.result
+
+        self.theme = LIGHT_THEME
+        light_sections, light_tables = self._build_sections()
+        self.theme = DARK_THEME
+        dark_sections, dark_tables = self._build_sections()
+        self.theme = LIGHT_THEME  # restore the default in case this instance is reused
+
+        # Every chart/table gets an explicit, stable div_id so the settings
+        # toggle's JS can find each one and swap in its matching entry from
+        # this dict via Plotly.react -- Plotly.py's own auto-generated id
+        # (the default when div_id isn't passed) is otherwise random per
+        # render and impossible to predict from Python. Both themes' JSON
+        # are embedded (not just dark's), so switching either direction is
+        # a symmetric "react to this theme's absolute JSON" -- simpler and
+        # more robust than trying to snapshot/restore live DOM state for
+        # light specifically.
+        light_theme_json: dict[str, str] = {}
+        dark_theme_json: dict[str, str] = {}
         cards = [_header_card_html(r)]
-        for label, fig, legend_items in graph_sections:
-            frag = fig.to_html(full_html=False, include_plotlyjs=False, config=_CHART_CONFIG)
+
+        for i, ((label, fig, legend_items), (_, dark_fig, _)) in enumerate(zip(light_sections, dark_sections)):
+            div_id = f"qc-plot-{i}"
+            frag = fig.to_html(full_html=False, include_plotlyjs=False, config=_CHART_CONFIG, div_id=div_id)
+            light_theme_json[div_id] = fig.to_json()
+            dark_theme_json[div_id] = dark_fig.to_json()
             legend_html = _legend_row_html(legend_items)
             is_price = label == "Price"
             mode_attr = ' data-qc-mode="hover"' if is_price else ""
             header = (
-                f'<div class="qc-card-header"><div class="card-title">{label}</div>{_ZOOM_CONTROLS_HTML}</div>'
+                f'<div class="qc-card-header"><div class="card-title">{label}</div>'
+                f'<div class="qc-card-header-controls">{_VIEW_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}</div></div>'
                 if is_price
                 else f'<div class="card-title">{label}</div>'
             )
             cards.append(f'<div class="card qc-chart-card"{mode_attr}>{header}{legend_html}{frag}</div>')
 
-        for label, fig in [("Configuration", self._config_table()), ("Statistics", self._stats_table())]:
-            frag = fig.to_html(full_html=False, include_plotlyjs=False, config=_CHART_CONFIG)
+        for i, ((label, fig), (_, dark_fig)) in enumerate(zip(light_tables, dark_tables)):
+            div_id = f"qc-table-{i}"
+            frag = fig.to_html(full_html=False, include_plotlyjs=False, config=_CHART_CONFIG, div_id=div_id)
+            light_theme_json[div_id] = fig.to_json()
+            dark_theme_json[div_id] = dark_fig.to_json()
             cards.append(
                 f'<div class="card"><div class="card-title">{label}</div>'
                 f'<div class="table-wrap">{frag}</div></div>'
             )
 
+        # Each value is already a complete, valid JSON figure document (from
+        # Figure.to_json()) -- string-joined into one JS object literal
+        # keyed by div_id, rather than round-tripped through json.dumps,
+        # which would choke on the numpy arrays Plotly's own encoder already
+        # knows how to serialize.
+        def theme_data_js(theme_json: dict[str, str]) -> str:
+            return "{" + ",".join(f'"{div_id}":{json_str}' for div_id, json_str in theme_json.items()) + "}"
+
+        theme_data_js_blob = (
+            '{"light":' + theme_data_js(light_theme_json) + ',"dark":' + theme_data_js(dark_theme_json) + "}"
+        )
+
         page = _PAGE_TEMPLATE.format(
             title=f"{'-'.join(r.symbols)} backtest",
+            theme_css=_theme_css_block(),
             plotlyjs=pyo.get_plotlyjs(),
             cards="\n".join(cards),
+            theme_data=theme_data_js_blob,
             interaction_script=_INTERACTION_SCRIPT,
-            tooltip_bg=TOOLTIP_BG,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(page, encoding="utf-8")
@@ -783,24 +1870,72 @@ class EquityChart:
 
     def _price_figure(self) -> tuple[go.Figure, list[tuple[str, str, str]]] | None:
         r = self.result
+        theme = self.theme
         if len(r.symbols) != 1:
             return None
         symbol = r.symbols[0]
         fig = go.Figure()
         legend_items: list[tuple[str, str, str]] = []
         _add_line(fig, r.price_by_symbol[symbol].index, r.price_by_symbol[symbol],
-                  f"{symbol} price", INK_SECONDARY, width=1.5)
-        legend_items.append((f"{symbol} price", INK_SECONDARY, "line"))
+                  f"{symbol} price", theme.ink_secondary, width=1.5)
+        legend_items.append((f"{symbol} price", theme.ink_secondary, "line"))
+        # Hidden by default (visible=False) -- the Line/Candles toggle buttons
+        # (_VIEW_TOGGLE_HTML) flip this trace and the price line's visibility
+        # via Plotly.restyle; drawn before the indicator lines so those (e.g.
+        # an SMA) render on top of the candles, same as over the price line.
+        ohlc = r.ohlc_by_symbol[symbol]
+        fig.add_trace(go.Candlestick(
+            x=ohlc.index, open=ohlc["open"], high=ohlc["high"], low=ohlc["low"], close=ohlc["close"],
+            name=f"{symbol} candles", visible=False, hoverinfo="none", meta=",.2f",
+            increasing=dict(line=dict(color=theme.status_good), fillcolor=theme.status_good),
+            decreasing=dict(line=dict(color=theme.status_critical), fillcolor=theme.status_critical),
+        ))
+        indicator_names = []
         for i, (name, series) in enumerate(r.indicators_by_symbol.get(symbol, {}).items()):
-            color = CATEGORICAL[i % len(CATEGORICAL)]
+            color = theme.categorical[i % len(theme.categorical)]
             _add_line(fig, series.index, series, name, color)
             legend_items.append((name, color, "line"))
-        legend_items += _add_trade_markers(fig, r.trades, r.price_by_symbol[symbol])
-        # dragmode="pan": press-and-drag shifts the visible x-range and simply
-        # leaves it there on release (Plotly's native pan already does exactly
-        # the "stays as it is" behavior asked for) -- the zoom +/-/reset buttons
-        # are wired up in _INTERACTION_SCRIPT via _ZOOM_CONTROLS_HTML.
-        fig.update_layout(**_layout_kwargs(yaxis_title="Price ($)", dragmode="pan"))
+            indicator_names.append(name)
+        legend_items += _add_trade_markers(fig, r.trades, ohlc, theme)
+        # Figure-level `meta` (distinct from each trace's own `meta`, which
+        # carries only a value-format spec -- see _add_line) smuggles two
+        # pieces of per-bar tooltip data into _INTERACTION_SCRIPT:
+        # - slopeTraces: which indicator lines get a bar-over-bar slope
+        #   value shown next to them (every one added above, e.g. any SMA --
+        #   generic so a future indicator gets this for free); never the raw
+        #   price line itself, which isn't a rolling/derived value.
+        # - trades: each trade's [entry, exit] window as integer bar
+        #   POSITIONS (not timestamps) into this symbol's own price index --
+        #   deliberately not dates/ms, so there's no risk of a timezone or
+        #   date-string-format mismatch between Python and however Plotly
+        #   happens to serialize a pd.Timestamp; the tooltip JS already
+        #   computes the same kind of integer bar index for whichever trace
+        #   (price line or candlestick) is currently visible, so comparing
+        #   index-to-index needs no shared date representation at all.
+        price_index = r.price_by_symbol[symbol].index
+        trade_windows = [
+            {
+                "startIdx": price_index.get_loc(t.entry_date),
+                "endIdx": (
+                    price_index.get_loc(t.exit_date) if t.exit_date is not None else len(price_index) - 1
+                ),
+                "entryPrice": t.entry_price,
+                "shares": t.shares,
+            }
+            for t in r.trades
+            if t.symbol == symbol
+        ]
+        fig.update_layout(meta={"trades": trade_windows, "slopeTraces": indicator_names})
+        # dragmode starts disabled (the default view is fully zoomed out, so
+        # there's nothing to pan into -- leaving pan armed there let Plotly's
+        # own mousedown handling swallow the press-and-hold tooltip gesture).
+        # _INTERACTION_SCRIPT flips it to "pan" once the chart is actually
+        # zoomed in (press-and-drag then shifts the visible x-range and simply
+        # leaves it there on release, which is Plotly's native pan behavior),
+        # and back to disabled on reset. Zoom +/-/reset buttons are wired up
+        # via _ZOOM_CONTROLS_HTML.
+        fig.update_layout(**_layout_kwargs(theme, dragmode=False))
+        fig.update_yaxes(tickprefix="$")
         # y stays fixedrange=True: Plotly has no real "drag the axis margin to
         # zoom just that axis" feature built in (confirmed empirically -- it
         # doesn't do anything on its own), so that gesture and the Y auto-fit
@@ -808,40 +1943,47 @@ class EquityChart:
         # Plotly.relayout calls that don't need y unfixed to work. Leaving y
         # fixed here just keeps Plotly's own dragmode="pan" from also (badly)
         # 2D-panning y during a main-area drag.
-        _style_axes(fig, x_fixedrange=False)
+        _style_axes(fig, theme, x_fixedrange=False)
+        # Candlestick traces auto-enable Plotly's own rangeslider mini-map --
+        # not asked for, and it'd fight/duplicate our own zoom +/-/reset and
+        # drag-to-pan controls.
+        fig.update_xaxes(rangeslider_visible=False)
         return fig, legend_items
 
     def _equity_figure(self) -> tuple[go.Figure, list[tuple[str, str, str]]]:
         r = self.result
+        theme = self.theme
         fig = go.Figure()
         strategy_label = _strategy_label(r)
-        legend_items: list[tuple[str, str, str]] = [(strategy_label, CATEGORICAL[0], "line")]
-        _add_line(fig, r.strategy_equity.index, r.strategy_equity, strategy_label, CATEGORICAL[0])
+        legend_items: list[tuple[str, str, str]] = [(strategy_label, theme.categorical[0], "line")]
+        _add_line(fig, r.strategy_equity.index, r.strategy_equity, strategy_label, theme.categorical[0])
         for i, bench in enumerate(r.benchmarks, start=1):
-            color = CATEGORICAL[i % len(CATEGORICAL)]
+            color = theme.categorical[i % len(theme.categorical)]
             _add_line(fig, bench.equity.index, bench.equity, bench.label, color, dash="dot")
             legend_items.append((bench.label, color, "line"))
-        fig.update_layout(**_layout_kwargs(yaxis_title="Equity ($)"))
-        _style_axes(fig)
+        fig.update_layout(**_layout_kwargs(theme))
+        fig.update_yaxes(tickprefix="$")
+        _style_axes(fig, theme)
         return fig, legend_items
 
     def _drawdown_figure(self) -> tuple[go.Figure, list[tuple[str, str, str]]]:
         r = self.result
+        theme = self.theme
         fig = go.Figure()
         strategy_label = _strategy_label(r)
-        legend_items: list[tuple[str, str, str]] = [(strategy_label, CATEGORICAL[0], "line")]
+        legend_items: list[tuple[str, str, str]] = [(strategy_label, theme.categorical[0], "line")]
         strategy_dd = r.strategy_equity / r.strategy_equity.cummax() - 1.0
-        _add_line(fig, strategy_dd.index, strategy_dd, strategy_label, CATEGORICAL[0], width=1.5,
-                  fill="tozeroy", fillcolor=_with_alpha(CATEGORICAL[0], 0.12), value_format=".2%")
+        _add_line(fig, strategy_dd.index, strategy_dd, strategy_label, theme.categorical[0], width=1.5,
+                  fill="tozeroy", fillcolor=_with_alpha(theme.categorical[0], 0.12), value_format=".2%")
         for i, bench in enumerate(r.benchmarks, start=1):
-            color = CATEGORICAL[i % len(CATEGORICAL)]
+            color = theme.categorical[i % len(theme.categorical)]
             bench_dd = bench.equity / bench.equity.cummax() - 1.0
             _add_line(fig, bench_dd.index, bench_dd, bench.label, color, width=1.5, dash="dot",
                       value_format=".2%")
             legend_items.append((bench.label, color, "line"))
-        fig.update_layout(**_layout_kwargs(yaxis_title="Drawdown"))
+        fig.update_layout(**_layout_kwargs(theme, yaxis_title="Drawdown"))
         fig.update_yaxes(tickformat=".0%")
-        _style_axes(fig)
+        _style_axes(fig, theme)
         return fig, legend_items
 
     def _config_table(self) -> go.Figure:
@@ -855,11 +1997,14 @@ class EquityChart:
             ("Commission", r.commission_description),
             ("Regulatory Fees (SEC/FINRA)", "Included" if r.include_regulatory_fees else "Excluded"),
             ("Fill Timing", "Close" if r.fill_timing.value == "close" else "Next Bar Open"),
-            ("Benchmarks", ", ".join(b.label for b in r.benchmarks) or "None"),
+            # ';' between benchmarks, not ',' -- each label already has its
+            # own comma-joined symbol list, so joining multiple with ','
+            # too reads as one long ambiguous run of comma-separated items.
+            ("Benchmarks", "; ".join(b.label for b in r.benchmarks) or "None"),
         ]
         rows += _strategy_param_rows(r.strategy)
         rows.append(("Report Generated", r.generated_at.strftime("%Y-%m-%d %H:%M:%S")))
-        return _key_value_table(rows, "Configuration")
+        return _key_value_table(rows, "Configuration", self.theme)
 
     def _stats_table(self) -> go.Figure:
         r = self.result
@@ -882,17 +2027,18 @@ class EquityChart:
         for bench in columns:
             cell_values.append([cell(bench, field, fmt) for _, field, fmt in all_rows])
 
+        theme = self.theme
         n_rows = len(all_rows)
         table = go.Table(
             header=dict(
-                values=[f"<b>{h}</b>" for h in headers], fill_color=TABLE_HEADER_FILL,
-                font=dict(family=FONT_FAMILY, size=14, color=INK_PRIMARY), align="left", height=34,
-                line=dict(color=BORDER, width=0.5),
+                values=[f"<b>{h}</b>" for h in headers], fill_color=theme.table_header_fill,
+                font=dict(family=FONT_FAMILY, size=14, color=theme.ink_primary), align="left", height=34,
+                line=dict(color=theme.border, width=0.5),
             ),
             cells=dict(
                 values=cell_values, fill_color="rgba(0,0,0,0)",
-                font=dict(family=FONT_FAMILY, size=13.5, color=INK_SECONDARY), align="left", height=28,
-                line=dict(color=BORDER, width=0.5),
+                font=dict(family=FONT_FAMILY, size=13.5, color=theme.ink_secondary), align="left", height=28,
+                line=dict(color=theme.border, width=0.5),
             ),
         )
         fig = go.Figure(data=[table])
@@ -916,19 +2062,19 @@ def _add_line(fig: go.Figure, x, y, name: str, color: str, width: float = 2, das
     ))
 
 
-def _key_value_table(rows: list[tuple[str, str]], title: str) -> go.Figure:
+def _key_value_table(rows: list[tuple[str, str]], title: str, theme: Theme) -> go.Figure:
     table = go.Table(
         columnwidth=[260, 380],
         header=dict(
-            values=[f"<b>{title}</b>", "<b>Value</b>"], fill_color=TABLE_HEADER_FILL,
-            font=dict(family=FONT_FAMILY, size=14, color=INK_PRIMARY), align="left", height=34,
-            line=dict(color=BORDER, width=0.5),
+            values=[f"<b>{title}</b>", "<b>Value</b>"], fill_color=theme.table_header_fill,
+            font=dict(family=FONT_FAMILY, size=14, color=theme.ink_primary), align="left", height=34,
+            line=dict(color=theme.border, width=0.5),
         ),
         cells=dict(
             values=[[label for label, _ in rows], [value for _, value in rows]],
             fill_color="rgba(0,0,0,0)",
-            font=dict(family=FONT_FAMILY, size=13.5, color=[INK_SECONDARY, INK_PRIMARY]),
-            align="left", height=28, line=dict(color=BORDER, width=0.5),
+            font=dict(family=FONT_FAMILY, size=13.5, color=[theme.ink_secondary, theme.ink_primary]),
+            align="left", height=28, line=dict(color=theme.border, width=0.5),
         ),
     )
     fig = go.Figure(data=[table])
@@ -950,20 +2096,258 @@ def _strategy_param_rows(strategy: Strategy) -> list[tuple[str, str]]:
     return rows
 
 
-def _header_card_html(r: BacktestResult) -> str:
-    symbols = ", ".join(r.symbols)
+def _format_duration(start: pd.Timestamp, end: pd.Timestamp) -> str:
+    # Calendar-correct "Y years, D days" (like dateutil.relativedelta), not a
+    # flat days_total/365 estimate -- years since the exact same
+    # month/day-of-month, D = however many days are left over past that
+    # anniversary. Only every mentions years at all once there's at least
+    # one full year, and only mentions leftover days when there are any --
+    # "6 years" not "6 years, 0 days", "196 days" not "0 years, 196 days".
+    years = end.year - start.year
+
+    def anniversary(y: int) -> pd.Timestamp:
+        try:
+            return start.replace(year=start.year + y)
+        except ValueError:
+            # start is Feb 29 and start.year + y isn't a leap year -- Feb 28
+            # is the same one-day-early fallback date libraries use.
+            return start.replace(year=start.year + y, day=28)
+
+    if anniversary(years) > end:
+        years -= 1
+    days = (end - anniversary(years)).days
+
+    def plural(n: int, unit: str) -> str:
+        return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
+
+    if years > 0 and days > 0:
+        return f"{plural(years, 'year')}, {plural(days, 'day')}"
+    if years > 0:
+        return plural(years, "year")
+    return plural(days, "day")
+
+
+_STRATEGY_NAME_ACRONYMS = {"sma", "ema", "wma", "vwap", "rsi", "macd", "atr", "cagr"}
+
+
+def _format_strategy_headline(name: str) -> str:
+    # "sma-threshold" -> "SMA Threshold" -- title-cases each word, except a
+    # small set of finance acronyms that get fully upper-cased instead of
+    # just their first letter.
+    words = re.split(r"[-_\s]+", name.strip())
+    return " ".join(w.upper() if w.lower() in _STRATEGY_NAME_ACRONYMS else w.capitalize() for w in words if w)
+
+
+def _symbol_pill_html(symbol: str) -> str:
+    # A circular monogram (first letter, same dark-square-with-light-letter
+    # treatment as the QC mark outside the card) stands in for a real
+    # per-symbol logo -- there's no logo data anywhere in a BacktestResult,
+    # and most ETF tickers (e.g. QQQ) don't cleanly map to one anyway (QQQ's
+    # actual issuer is Invesco, not "QQQ" itself), so a monogram is the one
+    # option that's always available without a network call.
+    initial = symbol[:1].upper() if symbol else "?"
+    return f'<span class="header-pill"><span class="header-pill-icon">{initial}</span>{symbol}</span>'
+
+
+def _trailing_stop_summary(trailing_stop: TrailingStop) -> str:
+    if isinstance(trailing_stop, PercentTrailingStop):
+        return f"Percent {trailing_stop.percent:.1f}%"
+    if isinstance(trailing_stop, ChandelierTrailingStop):
+        return f"Chandelier {trailing_stop.period} / {trailing_stop.multiplier:.1f}×ATR"
+    if isinstance(trailing_stop, SteppedGainCaptureTrailingStop):
+        return f"Stepped-Gain {trailing_stop.price_rise_percent:.1f}% / {trailing_stop.stop_rise_percent:.1f}%"
+    if isinstance(trailing_stop, GainCaptureTrailingStop):
+        return f"Gain-Capture {trailing_stop.price_rise_percent:.1f}% / {trailing_stop.stop_rise_percent:.1f}%"
+    return type(trailing_stop).__name__
+
+
+def _trailing_stop_explanation(trailing_stop: TrailingStop) -> str:
+    # Plain-English version of each class's own math, for the pill's native
+    # title tooltip -- the two numbers alone (e.g. "10.0% / 0.5%") don't say
+    # which is the milestone and which is the stop movement, or whether it's
+    # continuous or stepped.
+    if isinstance(trailing_stop, PercentTrailingStop):
+        return f"Stop trails {trailing_stop.percent:.1f}% below the highest price reached since entry."
+    if isinstance(trailing_stop, ChandelierTrailingStop):
+        return (
+            f"Stop = the highest high over the last {trailing_stop.period} bars, minus "
+            f"{trailing_stop.multiplier:.1f}× the Average True Range over that same window."
+        )
+    if isinstance(trailing_stop, SteppedGainCaptureTrailingStop):
+        return (
+            f"For every full {trailing_stop.price_rise_percent:.1f}% peak gain since entry, the stop jumps up "
+            f"{trailing_stop.stop_rise_percent:.1f}% above the PREVIOUS milestone's price -- a staircase, "
+            "flat between milestones, not a smooth ramp."
+        )
+    if isinstance(trailing_stop, GainCaptureTrailingStop):
+        return (
+            f"For every {trailing_stop.price_rise_percent:.1f}% the price rises since entry, the stop "
+            f"continuously rises {trailing_stop.stop_rise_percent:.1f}% -- a smooth ratio, not stepped."
+        )
+    return type(trailing_stop).__name__
+
+
+def _reentry_policy_summary(reentry_policy: ReentryPolicy) -> str | None:
+    # AlwaysReentryPolicy is the unrestricted default -- not worth a pill,
+    # same reasoning as cli.py's filename tagging skipping it too.
+    if isinstance(reentry_policy, AlwaysReentryPolicy):
+        return None
+    if isinstance(reentry_policy, CooldownReentryPolicy):
+        return f"Cooldown {reentry_policy.cooldown_bars} bars"
+    if isinstance(reentry_policy, FreshConfirmationReentryPolicy):
+        return "Fresh-Confirm"
+    return type(reentry_policy).__name__
+
+
+def _config_pill_html(label: str, value: str, title: str | None = None) -> str:
+    # `title` doubles as both a plain-HTML fallback (works even with the
+    # interaction script disabled) and the actual data source _INTERACTION_
+    # SCRIPT reads for the press-and-hold explanation bubble it shows
+    # instead -- matching this report's "press to reveal info" convention
+    # everywhere else, rather than relying on a real, dwell-timed hover the
+    # rest of the report doesn't use. The extra class (not just an attribute
+    # selector on `title`) is what the cursor:help styling hooks into, since
+    # the script removes the title attribute itself once read, to stop a
+    # native tooltip from also popping up and fighting the custom one.
+    if title:
+        class_attr = " header-config-pill--has-info"
+        title_attr = f' title="{html.escape(title, quote=True)}"'
+    else:
+        class_attr = ""
+        title_attr = ""
     return (
+        f'<span class="header-config-pill{class_attr}"{title_attr}>'
+        f'<span class="header-config-pill-key">{label}</span> {value}</span>'
+    )
+
+
+def _strategy_config_row_html(strategy: Strategy) -> str:
+    # Mostly summarizes whatever's set on the ENGINE-level Strategy fields
+    # (stop loss, trailing stop, re-entry policy) -- generic to any Strategy
+    # subclass, unlike its own strategy-specific params (e.g. buy/sell
+    # threshold percents), which already live in the Configuration table and
+    # don't need repeating here. SMA window is the one deliberate exception:
+    # it's THE defining parameter of SMAThresholdStrategy specifically (every
+    # other rule is relative to it), important enough to surface right next
+    # to the risk controls rather than only in that table. Only ever shows a
+    # pill for whatever's actually present -- no stop-loss configured means
+    # no pill, not an empty/greyed placeholder.
+    pills = []
+    if isinstance(strategy, SMAThresholdStrategy):
+        pills.append(_config_pill_html("SMA", str(strategy.window)))
+    if strategy.stop_loss_percent is not None:
+        # "Entry" (not "Initial"/"Stop-Loss") -- one consistent label
+        # regardless of whether a trailing stop is also configured, since
+        # it's always the same thing either way: a fixed stop set once, at
+        # the buy, that never itself moves (unlike "Trailing" next to it).
+        # Negated -- stored as a positive magnitude, but the stop itself
+        # sits BELOW entry (see hover_entry's identical treatment).
+        pills.append(_config_pill_html("Entry Stop-Loss", f"{-strategy.stop_loss_percent:.1f}%"))
+    if strategy.trailing_stop is not None:
+        pills.append(_config_pill_html(
+            "Trailing",
+            _trailing_stop_summary(strategy.trailing_stop),
+            title=_trailing_stop_explanation(strategy.trailing_stop),
+        ))
+    if strategy.reentry_policy is not None:
+        reentry_summary = _reentry_policy_summary(strategy.reentry_policy)
+        if reentry_summary is not None:
+            pills.append(_config_pill_html("Re-entry", reentry_summary))
+    if not pills:
+        return ""
+    return f'<div class="header-config-row">{"".join(pills)}</div>'
+
+
+def _sparkline_svg(series: pd.Series, color: str, n_points: int = 48,
+                    width: int = 180, height: int = 44, pad: float = 3.0) -> str:
+    """Small inline equity-curve trace for the header's headline stat -- real
+    data (downsampled to n_points), not decorative: same "give sparklines the
+    same care as type" treatment as the rest of the report's charts, just at
+    a much smaller scale (no axes/gridlines needed here)."""
+    if len(series) < 2:
+        return ""
+    n_points = min(n_points, len(series))
+    idx = [round(i * (len(series) - 1) / (n_points - 1)) for i in range(n_points)]
+    vals = [float(series.iloc[i]) for i in idx]
+    vmin, vmax = min(vals), max(vals)
+    span = (vmax - vmin) or 1.0
+    points = []
+    for i, v in enumerate(vals):
+        x = i / (n_points - 1) * width
+        y = pad + (1 - (v - vmin) / span) * (height - 2 * pad)
+        points.append(f"{x:.1f},{y:.1f}")
+    last_x, last_y = points[-1].split(",")
+    return (
+        f'<svg class="header-sparkline" width="70" height="20" viewBox="0 0 {width} {height}" '
+        'preserveAspectRatio="none">'
+        f'<polyline points="{" ".join(points)}" fill="none" stroke="{color}" stroke-width="2.4" '
+        'stroke-linecap="round" stroke-linejoin="round" />'
+        f'<circle cx="{last_x}" cy="{last_y}" r="3.4" fill="{color}" />'
+        "</svg>"
+    )
+
+
+def _header_card_html(r: BacktestResult) -> str:
+    # The logo sits outside the card (see .header-wrap/.header-logo CSS) --
+    # a letterhead-style mark to the left of the report, not tucked inside its
+    # own content -- so it's a sibling of, not a child of, this card div.
+    # CSS var references, not real hex -- this is hand-written HTML/SVG (not
+    # a Plotly figure), built once and shared by both themes, so it should
+    # just always resolve against whichever theme is CURRENTLY active on the
+    # page rather than being pinned to whichever theme happened to be
+    # current when to_html() ran.
+    metrics = r.strategy_metrics
+    return_color = "var(--status-good)" if metrics.total_return >= 0 else "var(--status-critical)"
+    cagr_text = "N/A" if math.isnan(metrics.cagr) else f"{metrics.cagr:+.1%}"
+    sharpe_text = "N/A" if math.isnan(metrics.sharpe) else f"{metrics.sharpe:.2f}"
+    pills = "".join(_symbol_pill_html(s) for s in r.symbols)
+
+    # benchmarks[0] is always the same-universe Buy & Hold -- BacktestEngine.run()
+    # unconditionally inserts it first (see engine.py), so it's the one
+    # comparison every report can show regardless of which external
+    # market-index benchmarks were also requested.
+    bench = r.benchmarks[0]
+    beat_benchmark = metrics.total_return >= bench.metrics.total_return
+    vs_arrow = "▲" if beat_benchmark else "▼"
+    vs_color = "var(--status-good)" if beat_benchmark else "var(--status-serious)"
+    vs_wash = "var(--status-good-wash)" if beat_benchmark else "var(--status-serious-wash)"
+
+    return (
+        '<div class="header-wrap">'
+        f'<img class="header-logo" src="{_LOGO_DATA_URI}" alt="QuantCadence" />'
         '<div class="card header-card">'
-        f'<div class="header-symbol">{symbols}</div>'
-        f'<div class="header-strategy">{r.strategy_name} strategy</div>'
+        '<div class="header-row">'
+        '<div class="header-identity">'
+        '<div class="header-kicker">Backtest Report</div>'
+        '<div class="header-headline-line">'
+        f'<span class="header-headline">{_format_strategy_headline(r.strategy_name)}</span>'
+        f"{pills}"
+        "</div>"
         f'<div class="header-meta">{r.start:%b %d, %Y} – {r.end:%b %d, %Y} '
-        f'&nbsp;·&nbsp; {r.resolution.display_name} bars '
-        f'&nbsp;·&nbsp; Generated {r.generated_at:%b %d, %Y %H:%M}</div>'
+        f'({_format_duration(r.start, r.end)}) '
+        f'&nbsp;·&nbsp; {r.resolution.display_name} bars</div>'
+        f"{_strategy_config_row_html(r.strategy)}"
+        "</div>"
+        '<div class="header-divider"></div>'
+        '<div class="header-performance">'
+        '<div class="header-perf-label">Total Return</div>'
+        '<div class="header-perf-main">'
+        f"{_sparkline_svg(r.strategy_equity, return_color)}"
+        f'<span class="header-perf-value" style="color:{return_color}">{metrics.total_return:+.1%}</span>'
+        "</div>"
+        f'<div class="header-perf-secondary"><b>{cagr_text}</b> CAGR '
+        f'&nbsp;·&nbsp; Sharpe <b>{sharpe_text}</b></div>'
+        f'<span class="header-vs-chip" style="color:{vs_color};background:{vs_wash}">'
+        f"{vs_arrow} vs Buy &amp; Hold {bench.metrics.total_return:+.1%}</span>"
+        "</div>"
+        "</div>"
+        f'<div class="header-generated-tag">Generated {r.generated_at:%b %d, %Y %H:%M}</div>'
+        "</div>"
         "</div>"
     )
 
 
-def _layout_kwargs(**overrides) -> dict:
+def _layout_kwargs(theme: Theme, **overrides) -> dict:
     # Legends are rendered as custom HTML chips instead (see _legend_row_html) --
     # gives tight icon+label spacing and a rounded-chip look Plotly's native
     # legend box doesn't support. hovermode="x" keeps picking every trace at
@@ -974,9 +2358,9 @@ def _layout_kwargs(**overrides) -> dict:
     # its own box-zoom drag state on mousedown otherwise, which clears the active
     # hover (fires plotly_unhover) and would wipe our tooltip mid-press.
     base = dict(
-        font=dict(family=FONT_FAMILY, size=13, color=INK_PRIMARY),
+        font=dict(family=FONT_FAMILY, size=13, color=theme.ink_primary),
         paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor=SURFACE,
+        plot_bgcolor=theme.surface,
         margin=dict(l=56, r=24, t=8, b=36),
         height=408,  # +20% over the original 340px
         showlegend=False,
@@ -987,22 +2371,40 @@ def _layout_kwargs(**overrides) -> dict:
     return base
 
 
-def _style_axes(fig: go.Figure, x_fixedrange: bool = True, y_fixedrange: bool = True) -> None:
+def _style_axes(fig: go.Figure, theme: Theme, x_fixedrange: bool = True, y_fixedrange: bool = True) -> None:
     # No native Plotly spikes here -- the crosshair is fully custom (see
     # _INTERACTION_SCRIPT) so it can stay live while the mouse button is held,
     # which Plotly's own hover/spike pipeline does not (it goes quiet during
     # a mousedown drag, discovered while building the press-and-hold tooltip).
     # x_fixedrange/y_fixedrange=False is only for the Price chart, which needs
     # real axis zoom/pan (see _price_figure) -- both stay fixed elsewhere.
-    fig.update_xaxes(fixedrange=x_fixedrange, showgrid=False, linecolor=AXIS_LINE,
-                      tickfont=dict(family=FONT_FAMILY, color=INK_MUTED, size=11))
-    fig.update_yaxes(fixedrange=y_fixedrange, gridcolor=GRIDLINE, zerolinecolor=AXIS_LINE,
-                      tickfont=dict(family=FONT_FAMILY, color=INK_MUTED, size=11),
-                      title_font=dict(family=FONT_FAMILY, color=INK_SECONDARY, size=12))
+    fig.update_xaxes(fixedrange=x_fixedrange, showgrid=False, linecolor=theme.axis_line,
+                      tickfont=dict(family=FONT_FAMILY, color=theme.ink_muted, size=11))
+    fig.update_yaxes(fixedrange=y_fixedrange, gridcolor=theme.gridline, zerolinecolor=theme.axis_line,
+                      tickfont=dict(family=FONT_FAMILY, color=theme.ink_muted, size=11),
+                      title_font=dict(family=FONT_FAMILY, color=theme.ink_secondary, size=12))
 
 
 def _strategy_label(r: BacktestResult) -> str:
-    return f"{', '.join(r.symbols)}, '{r.strategy_name}' Strategy"
+    # ':' between the symbol list and the strategy name specifically so a
+    # multi-symbol list ("QQQ, AAPL, MSFT") doesn't read as one more
+    # comma-joined item alongside the strategy name.
+    return f"{', '.join(r.symbols)}: '{r.strategy_name}' Strategy"
+
+
+# Strips the redundant SMA-value/close-price restatement from a strategy's
+# entry/exit reason for tooltip display only -- those exact numbers are
+# already shown in the OHLC/indicator rows just above in the same tooltip
+# (for whichever date is actually hovered), so repeating them in the reason
+# line below reads as cluttered/duplicated. Trade.entry_explanation/
+# exit_explanation themselves keep the full numeric detail unchanged, for
+# anything other than this tooltip (e.g. a future CSV export).
+_SMA_VALUE_RE = re.compile(r"(SMA\(\d+\))=[\d.]+")
+_CLOSE_PAREN_RE = re.compile(r"\s*\(close=[\d.]+\)")
+
+
+def _trim_explanation(explanation: str) -> str:
+    return _CLOSE_PAREN_RE.sub("", _SMA_VALUE_RE.sub(r"\1", explanation))
 
 
 def _trade_summary(t: Trade | None) -> str:
@@ -1012,55 +2414,130 @@ def _trade_summary(t: Trade | None) -> str:
     return f"{t.symbol} {t.return_percent:+.1f}% (${t.pnl:,.0f}), {t.entry_date:%Y-%m-%d}→{exit_label}"
 
 
-def _add_trade_markers(fig: go.Figure, trades: list[Trade], reference_series) -> list[tuple[str, str, str]]:
+def _stop_loss_price(t: Trade) -> float:
+    # t.initial_risk_percent is a snapshot of strategy.stop_loss_percent at
+    # entry time (see walk.py) -- the fixed stop stays pinned to this price
+    # for the trade's whole life, unlike a trailing stop.
+    return t.entry_price * (1 - t.initial_risk_percent / 100)
+
+
+def _add_trade_markers(
+    fig: go.Figure, trades: list[Trade], ohlc, theme: Theme
+) -> list[tuple[str, str, str]]:
     """Adds buy/sell marker traces to `fig` and returns the (label, color, kind)
     legend entries for whichever marker types actually occurred."""
     buys = trades
     signal_exits = [t for t in trades if t.exit_reason == "signal"]
     stop_loss_exits = [t for t in trades if t.exit_reason == "stop_loss"]
+    trailing_stop_exits = [t for t in trades if t.exit_reason == "trailing_stop"]
     legend_items: list[tuple[str, str, str]] = []
 
+    # Offset triangles below the candle's low (buy) / above its high (sell)
+    # instead of sitting on the close price -- on the candles view that put
+    # them right on top of (or inside) the candle body itself. Sized as a
+    # percent of that bar's OWN low/high, not the symbol's overall price
+    # range -- a long backtest can span a huge price range (e.g. $20 to
+    # $600), and an offset sized off the whole range looked fine near the
+    # high end but floated the markers far away from the candle wherever
+    # price was much lower earlier in the same chart.
+    MARKER_PAD_PERCENT = 0.004
+
     def hover_entry(t: Trade) -> str:
-        return (
-            f"{t.symbol} -- {t.entry_date:%b %d, %Y}<br>{t.entry_explanation}<br>"
-            f"{t.shares:.2f} sh @ ${t.entry_price:.2f}"
-        )
+        header = f'<div class="qc-tooltip-trade-header">{t.symbol} &middot; {t.entry_date:%b %d, %Y}</div>'
+        lines = [_trim_explanation(t.entry_explanation), f"{t.shares:,.2f} shares @ ${t.entry_price:.2f}"]
+        if t.initial_risk_percent is not None:
+            # initial_risk_percent is stored as a positive magnitude (the
+            # config value, e.g. 3.4) -- negated here since the stop itself
+            # sits BELOW entry, an actual -3.4% move, not a +3.4% one. Same
+            # "Entry Stop-Loss" label as the header pill, always, regardless
+            # of whether a trailing stop is also configured (see that pill's
+            # own comment for why one consistent term beats a conditional one).
+            lines.append(f"Entry Stop-Loss {-t.initial_risk_percent:.1f}% = ${_stop_loss_price(t):.2f}")
+        return header + "<br>".join(lines)
 
     def hover_exit(t: Trade) -> str:
         exit_date = f"{t.exit_date:%b %d, %Y}" if t.exit_date is not None else "(open)"
-        return (
-            f"{t.symbol} -- {exit_date}<br>{t.exit_explanation}<br>"
-            f"{t.shares:.2f} sh @ ${t.exit_price:.2f}"
-        )
+        header = f'<div class="qc-tooltip-trade-header">{t.symbol} &middot; {exit_date}</div>'
+        lines = [_trim_explanation(t.exit_explanation)]
+        if t.return_percent is not None and t.pnl is not None:
+            # A CSS var reference, not theme.status_good/critical -- this
+            # HTML string ends up in the custom JS tooltip (a real DOM
+            # element, not part of Plotly's own SVG rendering), so it can
+            # just always resolve against whichever theme is CURRENTLY
+            # active on the page, regardless of which theme pass generated
+            # this particular trace.
+            color = "var(--status-good)" if t.return_percent >= 0 else "var(--status-critical)"
+            sign = "+" if t.pnl >= 0 else "-"
+            lines.append(f'<b style="color:{color}">{t.return_percent:+.1f}%</b> &nbsp; '
+                         f'<b style="color:{color}">{sign}${abs(t.pnl):,.2f}</b>')
+        lines.append(f"{t.shares:,.2f} shares @ ${t.exit_price:.2f}")
+        return header + "<br>".join(lines)
 
-    marker_line = dict(width=1, color=SURFACE)
+    marker_line = dict(width=1, color=theme.surface)
     if buys:
         fig.add_trace(go.Scatter(
             x=[t.entry_date for t in buys],
-            y=[reference_series.loc[t.entry_date] for t in buys],
+            y=[ohlc.loc[t.entry_date, "low"] * (1 - MARKER_PAD_PERCENT) for t in buys],
             mode="markers", name="Buy",
-            marker=dict(symbol="arrow-up", color=STATUS_GOOD, size=11, line=marker_line),
+            marker=dict(symbol="arrow-up", color=theme.buy_color, size=11, line=marker_line),
             hovertext=[hover_entry(t) for t in buys], hoverinfo="none",
+            # Read by _INTERACTION_SCRIPT to draw the same press-and-hold
+            # stop-price line/axis-badge already used for stepped trailing
+            # stops (see "Step" trace below) -- NaN (not None; customdata is
+            # a numeric array) for any trade with no fixed stop configured,
+            # so pressing on that Buy marker simply shows no stop line.
+            customdata=[_stop_loss_price(t) if t.initial_risk_percent is not None else float("nan") for t in buys],
         ))
-        legend_items.append(("Buy", STATUS_GOOD, "arrow-up"))
+        legend_items.append(("Buy", theme.buy_color, "arrow-up"))
     if signal_exits:
         fig.add_trace(go.Scatter(
             x=[t.exit_date for t in signal_exits],
-            y=[reference_series.loc[t.exit_date] for t in signal_exits],
-            mode="markers", name="Sell (signal)",
-            marker=dict(symbol="arrow-down", color=STATUS_SERIOUS, size=11, line=marker_line),
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in signal_exits],
+            mode="markers", name="Sell",
+            marker=dict(symbol="arrow-down", color=theme.status_serious, size=11, line=marker_line),
             hovertext=[hover_exit(t) for t in signal_exits], hoverinfo="none",
         ))
-        legend_items.append(("Sell (signal)", STATUS_SERIOUS, "arrow-down"))
+        legend_items.append(("Sell", theme.status_serious, "arrow-down"))
     if stop_loss_exits:
         fig.add_trace(go.Scatter(
             x=[t.exit_date for t in stop_loss_exits],
-            y=[reference_series.loc[t.exit_date] for t in stop_loss_exits],
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in stop_loss_exits],
             mode="markers", name="Sell (stop-loss)",
-            marker=dict(symbol="x", color=STATUS_CRITICAL, size=9, line=marker_line),
+            marker=dict(symbol="x", color=theme.status_critical, size=9, line=marker_line),
             hovertext=[hover_exit(t) for t in stop_loss_exits], hoverinfo="none",
         ))
-        legend_items.append(("Sell (stop-loss)", STATUS_CRITICAL, "x"))
+        legend_items.append(("Sell (stop-loss)", theme.status_critical, "x"))
+    if trailing_stop_exits:
+        fig.add_trace(go.Scatter(
+            x=[t.exit_date for t in trailing_stop_exits],
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in trailing_stop_exits],
+            mode="markers", name="Sell (trailing stop)",
+            marker=dict(symbol="diamond", color=theme.categorical[4], size=9, line=marker_line),
+            hovertext=[hover_exit(t) for t in trailing_stop_exits], hoverinfo="none",
+        ))
+        legend_items.append(("Sell (trailing stop)", theme.categorical[4], "diamond"))
+
+    # One row per (trade, milestone) -- a stepped trailing stop (see
+    # TrailingStop.current_step) can log several of these across a single
+    # trade's life, independent of whether/when the stop eventually fires,
+    # so this doesn't just reuse trailing_stop_exits above.
+    step_events = [(date, step, stop) for t in trades for (date, step, stop) in t.step_events]
+    if step_events:
+        fig.add_trace(go.Scatter(
+            x=[e[0] for e in step_events],
+            y=[ohlc.loc[e[0], "high"] * (1 + MARKER_PAD_PERCENT) for e in step_events],
+            mode="markers+text", name="Step",
+            marker=dict(symbol="circle", color=theme.categorical[4], size=13, line=marker_line),
+            text=["i" for _ in step_events],
+            textposition="middle center",
+            textfont=dict(color=theme.surface, size=9, family=FONT_FAMILY),
+            hovertext=[f"Step {step} reached -- stop raised to ${stop:.2f}" for _, step, stop in step_events],
+            hoverinfo="none",
+            # Read directly by _INTERACTION_SCRIPT (not regex-parsed out of
+            # hovertext) to draw the press-and-hold soft-red stop-price line.
+            customdata=[stop for _, _, stop in step_events],
+        ))
+        legend_items.append(("Step", theme.categorical[4], "circle"))
     return legend_items
 
 

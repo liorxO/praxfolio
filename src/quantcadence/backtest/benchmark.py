@@ -19,7 +19,7 @@ class Benchmark:
 
     Two kinds of Benchmark appear in a BacktestResult:
 
-    - "<symbols>, Buy & Hold": what would have happened if, instead of
+    - "<symbols>: Buy & Hold": what would have happened if, instead of
       running the strategy's actual buy/sell rules, you had simply bought
       every symbol in the requested universe on day one (splitting capital
       equally across them) and never sold, holding to the end of the
@@ -29,7 +29,7 @@ class Benchmark:
       sell) in place of the real strategy, over the SAME symbols. It
       answers: "was running this strategy worth it, versus just buying
       these same stocks and doing nothing?"
-    - A market-index benchmark (e.g. "SPY, Buy & Hold"): the same buy-and-hold idea,
+    - A market-index benchmark (e.g. "SPY: Buy & Hold"): the same buy-and-hold idea,
       but over ONE external symbol outside the traded universe, standing in
       for "the market" as a whole. It answers the more standard question:
       "did this strategy beat the market at all?" Computed the same way,
@@ -43,7 +43,7 @@ class Benchmark:
     same fields, same units, same math.
     """
 
-    label: str  # "<symbols>, Buy & Hold", e.g. "AAPL, Buy & Hold" or "SPY, Buy & Hold"
+    label: str  # "<symbols>: Buy & Hold", e.g. "AAPL: Buy & Hold" or "SPY: Buy & Hold"
 
     equity: pd.Series
     # Total portfolio DOLLAR VALUE (cash + market value of any open

@@ -26,6 +26,7 @@ class BacktestConfig:
     resolution: Resolution
     capital: float
     fill_timing: FillTiming
+    allow_fractional_shares: bool
     benchmark_symbols: list[str]
     commission: CommissionSchedule
     commission_description: str
@@ -64,6 +65,7 @@ def load_config(path: Path) -> BacktestConfig:
         resolution=Resolution.parse(bt.get("resolution", "1d")),
         capital=float(bt.get("capital", 100_000.0)),
         fill_timing=FillTiming(bt.get("fill_timing", "close")),
+        allow_fractional_shares=bt.get("allow_fractional_shares", False),
         benchmark_symbols=bt.get("benchmarks", ["SPY"]),
         commission=commission,
         commission_description=commission_name,

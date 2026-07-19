@@ -15,9 +15,25 @@ from .fees import (
 )
 from .fill_timing import FillTiming
 from .metrics import Metrics, compute_metrics
+from .reentry_policy import (
+    AlwaysReentryPolicy,
+    CooldownReentryPolicy,
+    FreshConfirmationReentryPolicy,
+    LastExit,
+    ReentryPolicy,
+    resolve_reentry_policy,
+)
 from .result import BacktestResult
 from .trade import Trade
 from .trade_statistics import TradeStatistics, compute_trade_statistics
+from .trailing_stop import (
+    ChandelierTrailingStop,
+    GainCaptureTrailingStop,
+    PercentTrailingStop,
+    SteppedGainCaptureTrailingStop,
+    TrailingStop,
+    resolve_trailing_stop,
+)
 
 __all__ = [
     "BacktestEngine",
@@ -41,4 +57,16 @@ __all__ = [
     "IBKR_FIXED",
     "IBKR_TIERED",
     "resolve_commission",
+    "TrailingStop",
+    "PercentTrailingStop",
+    "ChandelierTrailingStop",
+    "GainCaptureTrailingStop",
+    "SteppedGainCaptureTrailingStop",
+    "resolve_trailing_stop",
+    "ReentryPolicy",
+    "AlwaysReentryPolicy",
+    "CooldownReentryPolicy",
+    "FreshConfirmationReentryPolicy",
+    "LastExit",
+    "resolve_reentry_policy",
 ]

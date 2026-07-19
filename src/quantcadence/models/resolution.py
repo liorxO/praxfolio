@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 from enum import Enum
 
@@ -37,6 +38,20 @@ class Resolution(str, Enum):
         """
         return _MAX_LOOKBACK[self]
 
+    def warmup_calendar_days(self, bars: int) -> int:
+        """Calendar days to fetch before a requested start so `bars` worth
+        of this resolution's own bars are available for a rolling-window
+        indicator's warm-up, converting bar count -> trading days (via this
+        resolution's own bars-per-trading-day) -> calendar days (~7/5 for
+        weekends, plus fixed padding for holidays). Deliberately generous,
+        not exact -- overshooting just means a few extra rows get fetched
+        and then trimmed, undershooting would silently leave the indicator
+        NaN for a few days it shouldn't be."""
+        if bars <= 0:
+            return 0
+        trading_days = math.ceil(bars / _BARS_PER_TRADING_DAY[self])
+        return math.ceil(trading_days * 7 / 5) + 10
+
     @classmethod
     def parse(cls, value: str) -> Resolution:
         try:
@@ -55,6 +70,15 @@ _MAX_LOOKBACK: dict[Resolution, timedelta | None] = {
     Resolution.M15: timedelta(days=60),
     Resolution.M5: timedelta(days=60),
     Resolution.M1: timedelta(days=30),
+}
+
+_BARS_PER_TRADING_DAY: dict[Resolution, float] = {
+    Resolution.D1: 1,
+    Resolution.H1: 7,  # ~6.5-hour US equity session, rounded up
+    Resolution.M30: 13,
+    Resolution.M15: 26,
+    Resolution.M5: 78,
+    Resolution.M1: 390,
 }
 
 _DISPLAY_NAMES: dict[Resolution, str] = {

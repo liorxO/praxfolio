@@ -81,6 +81,12 @@ class BacktestResult:
     # Each traded symbol's own close-price series (bars.closes) -- for
     # display only (e.g. a price+indicator panel), not consumed by the walk.
 
+    ohlc_by_symbol: dict[str, pd.DataFrame]
+    # Each traded symbol's own open/high/low/close columns (bars.df[[...]])
+    # -- for display only (the Price chart's candlestick view), not consumed
+    # by the walk. Same rows as price_by_symbol, just the full OHLC instead
+    # of close alone.
+
     indicators_by_symbol: dict[str, dict[str, pd.Series]]
     # Each traded symbol's named indicator lines from Strategy.generate_signals
     # (e.g. {"AAPL": {"SMA(150)": <series>}}) -- whatever the strategy chose
