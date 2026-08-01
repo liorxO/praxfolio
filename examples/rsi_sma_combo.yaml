@@ -1,0 +1,39 @@
+# Example for `pf backtest --config examples/rsi_sma_combo.yaml`.
+# Buy when RSI(10) crosses above 60 AND price is above its own SMA(200);
+# take profit when RSI(10) crosses above 80; hard stop at 5% below entry.
+strategy:
+  name: indicator-threshold
+  params:
+    buy_combine: all
+    buy_conditions:
+      - indicator: rsi
+        indicator_period: 14
+        require:
+          - condition: cross_above
+            value: 30   # plain 0-100 RSI level, not a percent
+      # - indicator: sma
+      #   indicator_period: 200
+      #   require:
+      #     - condition: above
+      #       value: 0   # percent -- price 0% above SMA(200), i.e. simply above it
+    # sell_conditions:
+    #   - indicator: rsi
+    #     indicator_period: 14
+    #     require:
+    #       - condition: cross_above
+    #         value: 80   # plain 0-100 RSI level, not a percent
+    sell_conditions:
+      - indicator: sma
+        indicator_period: 200
+        require:
+          - condition: below
+            value: 0   # percent -- price 0% below SMA(200), i.e. simply below it
+            confirm_bars: 2
+    entry_stop_loss_percent: 2.0
+
+backtest:
+  symbols: [QQQ]
+  start: 2000-01-01
+  end: 2023-12-31
+  resolution: 1d
+  benchmarks: [SPY]

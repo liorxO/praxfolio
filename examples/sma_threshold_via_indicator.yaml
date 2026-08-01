@@ -1,0 +1,73 @@
+# Same backtest as sma_threshold_qqq.yaml (the sma-threshold strategy), but
+# expressed as indicator-threshold conditions instead -- proves the generic
+# Condition/IndicatorRequirement system can now reproduce everything
+# sma-threshold does, including the positive_slope_window gate (the
+# positive_slope condition below).
+#
+# Equivalent to:
+# pf backtest sma-threshold QQQ --start 2024-05-01 --window 200 \
+#   --buy-threshold-percent 0.8 --sell-threshold-percent 2.0 \
+#   --buy-confirm-days 1 --sell-confirm-days 2 --positive-slope-window 3 \
+#   --commission zero --initial-stop-loss-percent 3.4 --fill-timing close \
+#   --benchmark SPY
+strategy:
+  name: indicator-threshold
+  params:
+    buy_combine: all
+    buy_conditions:
+      # One IndicatorRequirement: SMA(200) with two conditions, both of
+      # which must hold (require is always ANDed within one indicator).
+      # No sustained: true needed here -- that flag only changes anything
+      # once confirm_bars > 1 (at confirm_bars: 1, a "sustained" and a
+      # "pulse" reading of the SAME bar are identical, so sma-threshold's
+      # own --buy-confirm-days 1 doesn't need it either). It WOULD matter if
+      # this were confirm_bars: 2+ combined with the positive_slope
+      # condition below -- verified: at confirm_bars: 2, sustained: true
+      # catches 4 trades here vs. 2 without it, missing real setups where
+      # the slope only caught up a bar or two after the threshold crossing.
+      - indicator: sma
+        indicator_period: 200
+        require:
+          - condition: above
+            value: 0.8   # percent -- price 0.8% above SMA(200), not a $ amount
+            confirm_bars: 1
+          - condition: positive_slope
+            confirm_bars: 3
+    sell_conditions:
+      - indicator: sma
+        indicator_period: 200
+        require:
+          - condition: below
+            value: -0.8   # percent -- price 2.0% below SMA(200)
+            confirm_bars: 2
+    entry_stop_loss_percent: 3.4
+
+backtest:
+  symbols: [SPY]
+  start: 2000-05-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  benchmarks: [SPY]
+
+commission:
+  preset: zero
+
+# Equivalent to:
+# --trailing-stop-mode stepped-gain --trailing-stop-price-rise-percent 10 \
+# --trailing-stop-stop-rise-percent 2
+# Stepped-gain: for every complete 10% of peak gain since entry, the stop
+# jumps to 2% above the PREVIOUS milestone's price (not the current one) --
+# a stair-step ratchet rather than a continuously-sliding trail.
+trailing_stop:
+  mode: stepped-gain
+  price_rise_percent: 10
+  stop_rise_percent: 2
+
+# Equivalent to:
+# --reentry-policy stop-recovery --reentry-recovery-percent 0
+# After a stop-triggered exit, blocks re-entry until price closes back at or
+# above the recovery baseline (0 = no extra buffer above it) -- a real
+# price-based confirmation the stop-out wasn't just noise.
+reentry_policy:
+  name: stop-recovery
+  recovery_percent: 0

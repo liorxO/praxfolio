@@ -1,0 +1,26 @@
+# Equivalent to:
+# pf backtest sma-threshold QQQ --start 2024-05-01 --window 150 \
+#   --buy-threshold-percent 0.8 --sell-threshold-percent 2.0 \
+#   --buy-confirm-days 1 --sell-confirm-days 2 --positive-slope-window 3 \
+#   --commission zero --initial-stop-loss-percent 3.4 --fill-timing close \
+#   --benchmark SPY --cash-yield-percent 4
+strategy:
+  name: sma-threshold
+  params:
+    window: 150
+    buy_confirm_days: 1
+    sell_confirm_days: 2
+    buy_threshold_percent: 0.8
+    sell_threshold_percent: 2.0
+    positive_slope_window: 3
+    entry_stop_loss_percent: 3.4
+
+backtest:
+  symbols: [QQQ]
+  start: 2024-05-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  benchmarks: [SPY]
+
+commission:
+  preset: zero
