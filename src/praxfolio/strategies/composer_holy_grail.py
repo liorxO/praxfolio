@@ -12,6 +12,7 @@ from praxfolio.models import BarSeries
 from .base import Signals, Strategy
 
 if TYPE_CHECKING:
+    from praxfolio.backtest.entry_stop import EntryStop
     from praxfolio.backtest.reentry_policy import ReentryPolicy
     from praxfolio.backtest.trailing_stop import TrailingStop
 
@@ -83,7 +84,7 @@ class ComposerHolyGrailStrategy(Strategy):
     # below) -- "often keeps ~20% cash" per the source page, not an exact
     # published number either.
 
-    entry_stop_loss_percent: float | None = None
+    entry_stop: EntryStop | None = None
     trailing_stop: TrailingStop | None = None
     reentry_policy: ReentryPolicy | None = None
 
@@ -94,8 +95,6 @@ class ComposerHolyGrailStrategy(Strategy):
             raise ValueError("relative_strength_window must be >= 1")
         if not 0 <= self.cash_buffer_percent < 100:
             raise ValueError("cash_buffer_percent must be in [0, 100)")
-        if self.entry_stop_loss_percent is not None and self.entry_stop_loss_percent <= 0:
-            raise ValueError("entry_stop_loss_percent must be > 0 (it's a magnitude, not a signed offset)")
 
     @property
     def warmup_bars(self) -> int:

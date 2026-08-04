@@ -40,7 +40,7 @@ class _OpenPosition:
     trade: Trade
     best_price: float
     worst_price: float
-    steps_seen: int = 0  # highest TrailingStop.current_step() logged so far (see trade.step_events)
+    milestones_seen: int = 0  # highest TrailingStop.current_milestone() logged so far (see trade.milestone_events)
 
 
 def walk(
@@ -141,20 +141,21 @@ def walk(
             mark = marks[sym].loc[t]
             pos.best_price = max(pos.best_price, mark)
             pos.worst_price = min(pos.worst_price, mark)
-            # Chart annotation only (see Trade.step_events) -- records the
-            # bar a stepped trailing stop's milestone count first increased,
-            # independent of whether/when the stop itself later fires.
+            # Chart annotation only (see Trade.milestone_events) -- records
+            # the bar a milestone-based trailing stop's milestone count first
+            # increased, independent of whether/when the stop itself later
+            # fires.
             if strategy.trailing_stop is not None:
-                step = strategy.trailing_stop.current_step(
+                milestone = strategy.trailing_stop.current_milestone(
                     t, pos.trade.entry_price, pos.best_price, trailing_stop_reference.get(sym)
                 )
-                if step is not None and step > pos.steps_seen:
-                    pos.steps_seen = step
-                    step_stop = strategy.trailing_stop.stop_price(
+                if milestone is not None and milestone > pos.milestones_seen:
+                    pos.milestones_seen = milestone
+                    milestone_stop = strategy.trailing_stop.stop_price(
                         t, pos.trade.entry_price, pos.best_price, trailing_stop_reference.get(sym)
                     )
-                    if step_stop is not None:
-                        pos.trade.step_events.append((t, step, step_stop))
+                    if milestone_stop is not None:
+                        pos.trade.milestone_events.append((t, milestone, milestone_stop))
         equity_before_exits = cash + sum(
             pos.trade.shares * marks[sym].loc[t] for sym, pos in open_positions.items()
         )
@@ -176,7 +177,7 @@ def walk(
             reason: str | None = None
             explanation: str | None = None
             stop_level: float | None = None
-            # Whichever of the fixed stop-loss / trailing stop is TIGHTER
+            # Whichever of the fixed stop / trailing stop is TIGHTER
             # (the higher level, for a long position) governs -- not simply
             # "fixed always wins a same-bar tie" (the previous rule). On a
             # single bar that gaps past both at once (e.g. a circuit-breaker
@@ -186,8 +187,8 @@ def walk(
             # stop levels are checked ahead of the strategy's own sell
             # signal, same priority as before.
             fixed_stop_price = (
-                trade.entry_price * (1 - strategy.entry_stop_loss_percent / 100)
-                if strategy.entry_stop_loss_percent is not None
+                strategy.entry_stop.stop_price(trade.entry_price, pos.best_price)
+                if strategy.entry_stop is not None
                 else None
             )
             breached = []
@@ -198,11 +199,25 @@ def walk(
             if breached:
                 reason, stop_level = max(breached, key=lambda item: item[1])
                 if reason == "stop_loss":
-                    percent_below = (trade.entry_price - price) / trade.entry_price * 100
-                    explanation = (
-                        f"Stop-loss: price {price:.2f} is {percent_below:.1f}% below entry "
-                        f"{trade.entry_price:.2f} (threshold {strategy.entry_stop_loss_percent:.1f}%)"
-                    )
+                    guard = strategy.entry_stop.early_profit_guard
+                    # A raised (above-entry) stop means EarlyProfitGuard
+                    # activated on this trade -- the exit locks in a gain,
+                    # not a loss, despite the "stop_loss" reason tag (see
+                    # EntryStop's own docstring on why it doesn't say "loss").
+                    if guard is not None and fixed_stop_price > trade.entry_price:
+                        percent_above = (price - trade.entry_price) / trade.entry_price * 100
+                        explanation = (
+                            f"Stop (early profit guard): price {price:.2f} is {percent_above:+.1f}% vs entry "
+                            f"{trade.entry_price:.2f} -- guard raised the stop to "
+                            f"{guard.stop_above_entry_percent:.1f}% above entry after peak gain reached "
+                            f"{guard.min_gain_percent:.1f}%"
+                        )
+                    else:
+                        percent_below = (trade.entry_price - price) / trade.entry_price * 100
+                        explanation = (
+                            f"Stop-loss: price {price:.2f} is {percent_below:.1f}% below entry "
+                            f"{trade.entry_price:.2f} (threshold {strategy.entry_stop.percent:.1f}%)"
+                        )
                 else:
                     explanation = strategy.trailing_stop.explain(
                         price, trade.entry_price, pos.best_price, trailing_stop_price
@@ -231,12 +246,25 @@ def walk(
                 trade.max_adverse_excursion_percent = (
                     (pos.worst_price - trade.entry_price) / trade.entry_price * 100
                 )
-                if strategy.entry_stop_loss_percent:
-                    initial_risk_dollars = trade.shares * trade.entry_price * strategy.entry_stop_loss_percent / 100
+                # Same `marks` series MFE/MAE are tracked from above, sliced
+                # to exactly the bars this trade was open -- std() of its
+                # own bar-over-bar % returns needs >= 2 return observations
+                # (>= 3 marked bars) to be defined; pandas' std() already
+                # returns NaN below that, this just maps NaN to None to
+                # match every other optional Trade field's own convention.
+                held_returns = marks[sym].loc[trade.entry_date:t].pct_change().dropna()
+                held_volatility = held_returns.std()
+                trade.volatility_percent = float(held_volatility * 100) if pd.notna(held_volatility) else None
+                if strategy.entry_stop is not None:
+                    initial_risk_dollars = trade.shares * trade.entry_price * abs(strategy.entry_stop.percent) / 100
                     trade.r_multiple = pnl / initial_risk_dollars if initial_risk_dollars else None
 
                 last_exit[sym] = LastExit(
-                    date=t, reason=reason, entry_price=trade.entry_price, stop_price=stop_level
+                    date=t,
+                    reason=reason,
+                    entry_price=trade.entry_price,
+                    stop_price=stop_level,
+                    milestone_events=tuple(trade.milestone_events),
                 )
                 del open_positions[sym]
 
@@ -278,7 +306,7 @@ def walk(
                 entry_explanation=explanation,
                 equity_at_entry=equity_now,
                 position_size_percent=spend / equity_now * 100,
-                initial_risk_percent=strategy.entry_stop_loss_percent,
+                initial_risk_percent=abs(strategy.entry_stop.percent) if strategy.entry_stop is not None else None,
             )
             trades.append(trade)
             open_positions[sym] = _OpenPosition(trade=trade, best_price=price, worst_price=price)

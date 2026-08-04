@@ -1,6 +1,7 @@
-from .benchmark import Benchmark
+from .benchmark import BUY_AND_HOLD_BENCHMARK, Benchmark, BenchmarkSpec, parse_benchmark_spec
 from .config import BacktestConfig, load_config
 from .engine import BacktestEngine
+from .entry_stop import EarlyProfitGuard, EntryStop, resolve_entry_stop
 from .fees import (
     ALPACA,
     IBKR_FIXED,
@@ -26,11 +27,14 @@ from .optimize import (
 )
 from .reentry_policy import (
     AlwaysReentryPolicy,
-    CooldownReentryPolicy,
-    FreshConfirmationReentryPolicy,
     LastExit,
     ReentryPolicy,
-    StopRecoveryReentryPolicy,
+    StopLossCooldownReentryPolicy,
+    StopLossFreshConfirmationReentryPolicy,
+    StopLossRecoveryReentryPolicy,
+    TrailingStopCooldownReentryPolicy,
+    TrailingStopFreshConfirmationReentryPolicy,
+    TrailingStopRecoveryReentryPolicy,
     resolve_reentry_policy,
 )
 from .result import BacktestResult
@@ -39,8 +43,8 @@ from .trade_statistics import TradeStatistics, compute_trade_statistics
 from .trailing_stop import (
     ChandelierTrailingStop,
     GainCaptureTrailingStop,
+    MilestoneGainCaptureTrailingStop,
     PercentTrailingStop,
-    SteppedGainCaptureTrailingStop,
     TrailingStop,
     resolve_trailing_stop,
 )
@@ -51,6 +55,9 @@ __all__ = [
     "BacktestConfig",
     "load_config",
     "Benchmark",
+    "BenchmarkSpec",
+    "BUY_AND_HOLD_BENCHMARK",
+    "parse_benchmark_spec",
     "Metrics",
     "compute_metrics",
     "Trade",
@@ -67,17 +74,23 @@ __all__ = [
     "IBKR_FIXED",
     "IBKR_TIERED",
     "resolve_commission",
+    "EntryStop",
+    "EarlyProfitGuard",
+    "resolve_entry_stop",
     "TrailingStop",
     "PercentTrailingStop",
     "ChandelierTrailingStop",
     "GainCaptureTrailingStop",
-    "SteppedGainCaptureTrailingStop",
+    "MilestoneGainCaptureTrailingStop",
     "resolve_trailing_stop",
     "ReentryPolicy",
     "AlwaysReentryPolicy",
-    "CooldownReentryPolicy",
-    "FreshConfirmationReentryPolicy",
-    "StopRecoveryReentryPolicy",
+    "StopLossCooldownReentryPolicy",
+    "TrailingStopCooldownReentryPolicy",
+    "StopLossFreshConfirmationReentryPolicy",
+    "TrailingStopFreshConfirmationReentryPolicy",
+    "StopLossRecoveryReentryPolicy",
+    "TrailingStopRecoveryReentryPolicy",
     "LastExit",
     "resolve_reentry_policy",
     "OBJECTIVES",

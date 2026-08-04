@@ -10,9 +10,10 @@ import yaml
 from praxfolio.models import Resolution
 from praxfolio.strategies import Strategy, resolve_strategy
 
+from .entry_stop import resolve_entry_stop
 from .fees import CommissionSchedule, resolve_commission
 from .fill_timing import FillTiming
-from .reentry_policy import resolve_reentry_policy
+from .reentry_policy import AlwaysReentryPolicy, resolve_reentry_policy
 from .trailing_stop import resolve_trailing_stop
 
 
@@ -55,26 +56,76 @@ def load_config(path: Path) -> BacktestConfig:
     # dicts) and injected into the strategy's own params before
     # construction, same as commission is resolved once here rather than
     # wherever each caller happens to need it.
-    ts_cfg = data.get("trailing_stop", {})
-    trailing_stop = resolve_trailing_stop(
-        ts_cfg.get("mode"),
-        ts_cfg.get("percent"),
-        ts_cfg.get("atr_period", 22),
-        ts_cfg.get("atr_multiplier", 3.0),
-        ts_cfg.get("price_rise_percent"),
-        ts_cfg.get("stop_rise_percent"),
+    #
+    # [stop] groups entry/trailing together -- both answer the same
+    # question ("what can force this trade out at a bad moment"), unlike
+    # [reentry_policy] which restricts RE-entry after an exit already
+    # happened and stays a separate top-level table.
+    stop_cfg = data.get("stop", {})
+    # A master toggle one level above [stop.entry]/[stop.trailing]'s own
+    # enabled flags -- False here disables BOTH at once regardless of what
+    # either child says individually, without touching either child's own
+    # values. True (the default) defers entirely to each child's own flag,
+    # same as today.
+    stop_active = stop_cfg.get("enabled", True)
+
+    ts_cfg = stop_cfg.get("trailing", {})
+    # enabled: false is a toggle, not a delete -- it leaves mode/percent/etc.
+    # in place so a trailing stop can be switched off for a run without
+    # losing its configured values (same effect as omitting the whole
+    # [stop.trailing] table, just without editing it back in later).
+    trailing_stop = (
+        resolve_trailing_stop(
+            ts_cfg.get("mode"),
+            ts_cfg.get("percent"),
+            ts_cfg.get("atr_period", 22),
+            ts_cfg.get("atr_multiplier", 3.0),
+            ts_cfg.get("price_rise_percent"),
+            ts_cfg.get("stop_rise_percent"),
+            ts_cfg.get("milestone_size_percent"),
+            ts_cfg.get("stop_above_prev_milestone_percent"),
+        )
+        if stop_active and ts_cfg.get("enabled", True)
+        else None
     )
+
+    es_cfg = stop_cfg.get("entry", {})
+    guard_cfg = es_cfg.get("early_profit_guard", {})
+    # Same enabled-toggle reasoning as [stop.trailing] above, one level
+    # deeper -- early_profit_guard can be switched off without losing its
+    # own min_gain_percent/stop_above_entry_percent values either.
+    guard_active = guard_cfg.get("enabled", True)
+    entry_stop = (
+        resolve_entry_stop(
+            es_cfg.get("percent"),
+            guard_cfg.get("min_gain_percent") if guard_active else None,
+            guard_cfg.get("stop_above_entry_percent") if guard_active else None,
+        )
+        if stop_active and es_cfg.get("enabled", True)
+        else None
+    )
+
     rp_cfg = data.get("reentry_policy", {})
-    reentry_policy = resolve_reentry_policy(
-        rp_cfg.get("name", "always"),
-        rp_cfg.get("cooldown_bars"),
-        rp_cfg.get("recovery_percent"),
+    # enabled: false is the same toggle-not-delete convention as [stop]'s --
+    # falls back to AlwaysReentryPolicy (no restriction) while leaving
+    # name/reentry_buffer_percent/etc. untouched in the file for whenever
+    # it's switched back on.
+    reentry_policy = (
+        resolve_reentry_policy(
+            rp_cfg.get("name", "always"),
+            rp_cfg.get("cooldown_bars"),
+            rp_cfg.get("reentry_buffer_percent"),
+            rp_cfg.get("milestones_back", 0),
+        )
+        if rp_cfg.get("enabled", True)
+        else AlwaysReentryPolicy()
     )
 
     strategy_name = data["strategy"]["name"]
     strategy_cls = resolve_strategy(strategy_name)
     strategy_params = {
         **data["strategy"].get("params", {}),
+        "entry_stop": entry_stop,
         "trailing_stop": trailing_stop,
         "reentry_policy": reentry_policy,
     }

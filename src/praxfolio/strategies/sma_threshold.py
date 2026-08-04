@@ -12,6 +12,7 @@ from .base import Signals, Strategy
 from .conditions import _confirm_hold, _confirm_run
 
 if TYPE_CHECKING:
+    from praxfolio.backtest.entry_stop import EntryStop
     from praxfolio.backtest.reentry_policy import ReentryPolicy
     from praxfolio.backtest.trailing_stop import TrailingStop
 
@@ -37,7 +38,7 @@ class SMAThresholdStrategy(Strategy):
     # percent threshold, and one DOWN day (slope < 0) anywhere in the window
     # resets it. None disables the gate entirely.
     positive_slope_window: int | None = None
-    entry_stop_loss_percent: float | None = None
+    entry_stop: EntryStop | None = None
     trailing_stop: TrailingStop | None = None
     reentry_policy: ReentryPolicy | None = None
 
@@ -48,11 +49,9 @@ class SMAThresholdStrategy(Strategy):
             raise ValueError("confirm_days must be >= 1")
         if self.positive_slope_window is not None and self.positive_slope_window < 1:
             raise ValueError("positive_slope_window must be >= 1")
-        if self.entry_stop_loss_percent is not None and self.entry_stop_loss_percent <= 0:
-            raise ValueError("entry_stop_loss_percent must be > 0 (it's a magnitude, not a signed offset)")
-        # trailing_stop/reentry_policy validate their own params in their
-        # own __post_init__ at construction time, before being passed in
-        # here -- nothing further to check.
+        # entry_stop/trailing_stop/reentry_policy validate their own
+        # params in their own __post_init__ at construction time, before
+        # being passed in here -- nothing further to check.
 
     @property
     def warmup_bars(self) -> int:

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     # praxfolio.strategies (engine.py), so a real runtime import here
     # would be circular. Safe under this file's own `from __future__ import
     # annotations`, which defers annotation evaluation entirely.
+    from praxfolio.backtest.entry_stop import EntryStop
     from praxfolio.backtest.reentry_policy import ReentryPolicy
     from praxfolio.backtest.trailing_stop import TrailingStop
 
@@ -45,14 +46,14 @@ class Strategy(ABC):
 
     Purely vectorized and stateless: no position-state awareness (flat vs
     long). The engine's sequential walk owns that state, including
-    evaluating entry_stop_loss_percent/trailing_stop against the remembered
-    entry price and re-arming entries per reentry_policy. All three are
-    engine-level concerns, available to any Strategy subclass -- walk.py
-    reads them generically off `strategy.*`, never gated to one specific
-    strategy class.
+    evaluating entry_stop/trailing_stop against the remembered entry price
+    and re-arming entries per reentry_policy. All three are engine-level
+    concerns, available to any Strategy subclass -- walk.py reads them
+    generically off `strategy.*`, never gated to one specific strategy
+    class.
     """
 
-    entry_stop_loss_percent: float | None = None
+    entry_stop: EntryStop | None = None
     trailing_stop: TrailingStop | None = None
     reentry_policy: ReentryPolicy | None = None
 

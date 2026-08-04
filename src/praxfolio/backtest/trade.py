@@ -50,13 +50,27 @@ class Trade:
     holding_period_bars: int | None = None
     max_favorable_excursion_percent: float | None = None  # best unrealized gain % while open
     max_adverse_excursion_percent: float | None = None  # worst unrealized loss % while open (<= 0)
+    volatility_percent: float | None = None
+    # Standard deviation of the underlying's own bar-over-bar % returns
+    # across every bar this trade was open (entry bar through exit bar
+    # inclusive) -- NOT annualized, unlike Metrics.volatility: a trade's own
+    # holding period is usually far too short for an annualized figure
+    # (derived from just a handful of bars) to mean anything, so this is
+    # reported at the bar's own native cadence instead -- "how much this
+    # trade typically swung per bar while held." Complements MFE/MAE: those
+    # two mark the single best/worst POINT reached, this measures how choppy
+    # the whole ride was in between. None (not NaN, matching every other
+    # optional field on this class) if the trade didn't span enough bars for
+    # a standard deviation to be defined (fewer than 2 return observations,
+    # i.e. entry and exit on the same or adjacent bars).
 
-    step_events: list[tuple[pd.Timestamp, int, float]] = field(default_factory=list)
-    # (date, step_number, stop_level) recorded each time a stepped trailing
-    # stop's milestone count increased while this trade was open (see
-    # TrailingStop.current_step) -- purely for chart annotation ("i" markers
-    # showing where the ratchet advanced), not consumed by any calculation.
-    # Empty for trades without a stepped trailing stop.
+    milestone_events: list[tuple[pd.Timestamp, int, float]] = field(default_factory=list)
+    # (date, milestone_number, stop_level) recorded each time a
+    # milestone-based trailing stop's milestone count increased while this
+    # trade was open (see TrailingStop.current_milestone) -- purely for
+    # chart annotation ("i" markers showing where the ratchet advanced), not
+    # consumed by any calculation. Empty for trades without a milestone-based
+    # trailing stop.
 
     @property
     def is_open(self) -> bool:

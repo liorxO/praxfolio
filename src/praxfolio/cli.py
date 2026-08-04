@@ -13,20 +13,26 @@ from praxfolio.backtest import (
     OBJECTIVES,
     AlwaysReentryPolicy,
     BacktestEngine,
+    BenchmarkSpec,
     ChandelierTrailingStop,
-    CooldownReentryPolicy,
     FillTiming,
-    FreshConfirmationReentryPolicy,
     GainCaptureTrailingStop,
+    MilestoneGainCaptureTrailingStop,
     PercentTrailingStop,
-    SteppedGainCaptureTrailingStop,
-    StopRecoveryReentryPolicy,
+    StopLossCooldownReentryPolicy,
+    StopLossFreshConfirmationReentryPolicy,
+    StopLossRecoveryReentryPolicy,
     SweepResult,
+    TrailingStopCooldownReentryPolicy,
+    TrailingStopFreshConfirmationReentryPolicy,
+    TrailingStopRecoveryReentryPolicy,
     calmar_ratio,
     load_config,
+    parse_benchmark_spec,
     parse_sweep_float,
     parse_sweep_int,
     resolve_commission,
+    resolve_entry_stop,
     resolve_reentry_policy,
     resolve_trailing_stop,
     sort_key,
@@ -172,6 +178,25 @@ def show(
     typer.secho(f"Chart written to {path}", fg=typer.colors.GREEN)
 
 
+def _resolve_benchmarks(raw_specs: list[str]) -> tuple[list[BenchmarkSpec], list[str], set[str]]:
+    """Parses --benchmark/backtest.benchmarks strings (see
+    parse_benchmark_spec's own grammar) into BenchmarkSpecs. Returns
+    (the parsed specs; the union of every real ticker symbol referenced
+    across all of them, to fetch via _fetch_universe; the subset of those
+    specifically needing warmup -- symbols used in a mode="strategy" spec,
+    since those run the real strategy's own indicators, unlike a plain
+    buy-and-hold which needs none)."""
+    specs: list[BenchmarkSpec] = []
+    for raw in raw_specs:
+        try:
+            specs.append(parse_benchmark_spec(raw))
+        except ValueError as exc:
+            _fail(str(exc))
+    external_symbols = sorted({sym for spec in specs for sym in (spec.symbols or ())})
+    warmup_symbols = {sym for spec in specs if spec.mode == "strategy" for sym in (spec.symbols or ())}
+    return specs, external_symbols, warmup_symbols
+
+
 def _fetch_universe(
     symbols: list[str],
     start: datetime,
@@ -180,6 +205,7 @@ def _fetch_universe(
     benchmark_symbols: list[str],
     warmup_bars: int,
     source: YahooDataSource,
+    strategy_mode_benchmark_symbols: set[str] = frozenset(),
 ) -> tuple[dict[str, BarSeries], dict[str, BarSeries], dict[str, SymbolInfo], pd.Timestamp, pd.Timestamp]:
     """Fetches the traded universe + any external benchmark symbols, trims
     every one of them to their shared common date range, and extends the
@@ -189,6 +215,14 @@ def _fetch_universe(
     exact same fetch/trim/warmup semantics, just with `warmup_bars` computed
     differently (a single strategy's own requirement vs. the max across an
     entire parameter grid -- see optimize's own call site).
+
+    strategy_mode_benchmark_symbols: which of `benchmark_symbols` are used
+    in a mode="strategy" BenchmarkSpec (see _resolve_benchmarks) and so ALSO
+    need the same warmup extension as the traded universe -- a plain
+    buy-and-hold benchmark needs none (see the original reasoning below),
+    but running the real strategy against a benchmark symbol needs its
+    indicators valid from day 1 too, same as the strategy's own universe.
+
     Returns (universe, benchmark_bars, symbol_info, common_start, common_end).
     """
     universe: dict[str, BarSeries] = {}
@@ -259,13 +293,18 @@ def _fetch_universe(
     # Fetches extra history before common_start purely so the strategy's own
     # rolling-window indicators (e.g. an SMA) have a real value from day 1 of
     # the displayed range, instead of needing `window` days to elapse first
-    # -- see Strategy.warmup_bars. Only the traded universe needs this
-    # (benchmarks are plain buy & hold, warmup_bars=0); a failure here is
+    # -- see Strategy.warmup_bars. The traded universe always needs this;
+    # a benchmark symbol only needs it too if it's used in a mode="strategy"
+    # BenchmarkSpec (running the real strategy, not just buy-and-hold, which
+    # needs none -- see strategy_mode_benchmark_symbols). A failure here is
     # non-fatal since warm-up is an enhancement, not a hard requirement, so
     # it's skipped with a warning rather than failing the whole command.
     if warmup_bars > 0:
         warmup_start = common_start - timedelta(days=res.warmup_calendar_days(warmup_bars))
-        for symbol in list(universe):
+        symbols_needing_warmup = list(universe) + [
+            s for s in benchmark_bars if s in strategy_mode_benchmark_symbols
+        ]
+        for symbol in symbols_needing_warmup:
             try:
                 request = DataRequest(symbol=symbol, start=warmup_start, end=common_start, resolution=res)
                 with console.status(f"Fetching warm-up history for {symbol}..."):
@@ -276,8 +315,9 @@ def _fetch_universe(
             warmup_only = warmup_fetch.df[warmup_fetch.df.index < common_start]
             if warmup_only.empty:
                 continue
-            extended_df = pd.concat([warmup_only, universe[symbol].df])
-            universe[symbol] = BarSeries(symbol=symbol, resolution=universe[symbol].resolution, df=extended_df)
+            target = universe if symbol in universe else benchmark_bars
+            extended_df = pd.concat([warmup_only, target[symbol].df])
+            target[symbol] = BarSeries(symbol=symbol, resolution=target[symbol].resolution, df=extended_df)
 
     return universe, benchmark_bars, symbol_info, common_start, common_end
 
@@ -326,12 +366,26 @@ def backtest(
     stop_loss_percent: Optional[float] = typer.Option(
         None, "--stop-loss-percent", "--initial-stop-loss-percent",
         help="Hard exit if close falls this percent below the entry price; fires immediately, no confirm-days. "
-        "Also usable as the initial floor before a stepped-gain trailing stop's first milestone -- see "
-        "--trailing-stop-mode stepped-gain -- hence the second name, same option either way",
+        "Also usable as the initial floor before a milestone-gain trailing stop's first milestone -- see "
+        "--trailing-stop-mode milestone-gain -- hence the second name, same option either way",
+    ),
+    early_profit_guard_min_gain_percent: Optional[float] = typer.Option(
+        None, "--early-profit-guard-min-gain-percent",
+        help="Only with --stop-loss-percent: once peak gain since entry reaches this percent, raises the entry "
+        "stop from its original below-entry level up to "
+        "--early-profit-guard-stop-above-entry-percent above entry -- locking in some gain before a "
+        "milestone-gain trailing stop's own first milestone (which can require a much bigger move) ever gets "
+        "a chance to. Requires --early-profit-guard-stop-above-entry-percent too",
+    ),
+    early_profit_guard_stop_above_entry_percent: Optional[float] = typer.Option(
+        None, "--early-profit-guard-stop-above-entry-percent",
+        help="Only with --early-profit-guard-min-gain-percent: where the raised stop lands, as a percent above "
+        "entry. Must be less than --early-profit-guard-min-gain-percent (the trade must have already gained "
+        "more than what's being locked in)",
     ),
     trailing_stop_mode: Optional[str] = typer.Option(
         None, "--trailing-stop-mode",
-        help="Trailing stop type: percent, atr, gain-capture, or stepped-gain; omit to disable",
+        help="Trailing stop type: percent, atr, gain-capture, or milestone-gain; omit to disable",
     ),
     trailing_stop_percent: Optional[float] = typer.Option(
         None, "--trailing-stop-percent",
@@ -347,27 +401,53 @@ def backtest(
     ),
     trailing_stop_price_rise_percent: Optional[float] = typer.Option(
         None, "--trailing-stop-price-rise-percent",
-        help="The price rise percent (since entry) this rule reacts to -- continuously for gain-capture, or as "
-        "the milestone size for stepped-gain; only for those two --trailing-stop-mode values",
+        help="The price rise percent (since entry) this rule continuously reacts to; only for "
+        "--trailing-stop-mode gain-capture (see --trailing-stop-milestone-size-percent for milestone-gain's "
+        "own, deliberately separate equivalent)",
     ),
     trailing_stop_stop_rise_percent: Optional[float] = typer.Option(
         None, "--trailing-stop-stop-rise-percent",
-        help="The percent the stop rises for that same price rise (must be less than "
-        "--trailing-stop-price-rise-percent) -- continuously for gain-capture, or compounded onto the "
-        "previous milestone's stop for stepped-gain; only for those two --trailing-stop-mode values",
+        help="The percent the stop continuously rises for that same price rise (must be less than "
+        "--trailing-stop-price-rise-percent); only for --trailing-stop-mode gain-capture (see "
+        "--trailing-stop-stop-above-prev-milestone-percent for milestone-gain's own, deliberately separate "
+        "equivalent)",
+    ),
+    trailing_stop_milestone_size_percent: Optional[float] = typer.Option(
+        None, "--trailing-stop-milestone-size-percent",
+        help="Only for --trailing-stop-mode milestone-gain: the gain% spacing between milestones -- e.g. 10 "
+        "means a new milestone every 10% of peak gain since entry",
+    ),
+    trailing_stop_stop_above_prev_milestone_percent: Optional[float] = typer.Option(
+        None, "--trailing-stop-stop-above-prev-milestone-percent",
+        help="Only for --trailing-stop-mode milestone-gain: the percent above the PREVIOUS milestone's price "
+        "the stop jumps to at each new milestone (must be less than "
+        "--trailing-stop-milestone-size-percent). E.g. with milestone-size-percent=10/"
+        "stop-above-prev-milestone-percent=2: milestone 1 at +10% gain sets the stop to entry x 1.02; "
+        "milestone 2 at +20% gain sets it to (entry x 1.10) x 1.02",
     ),
     reentry_policy_name: str = typer.Option(
         "always", "--reentry-policy",
-        help="Re-entry restriction after an exit: always, cooldown, fresh-confirmation, stop-recovery",
+        help="Re-entry restriction after an exit: always, stop-loss-cooldown, trailing-stop-cooldown, "
+        "stop-loss-fresh-confirmation, trailing-stop-fresh-confirmation, stop-loss-recovery, "
+        "trailing-stop-recovery",
     ),
     reentry_cooldown_bars: Optional[int] = typer.Option(
         None, "--reentry-cooldown-bars",
-        help="Bars to block re-entry after a trailing-stop exit; only for --reentry-policy cooldown",
+        help="Bars to block re-entry after the matching exit; only for --reentry-policy "
+        "stop-loss-cooldown/trailing-stop-cooldown",
     ),
-    reentry_recovery_percent: Optional[float] = typer.Option(
-        None, "--reentry-recovery-percent",
-        help="Blocks re-entry until price closes this percent above the exact stop-loss/trailing-stop level "
-        "that was breached on the previous exit; only for --reentry-policy stop-recovery",
+    reentry_buffer_percent: Optional[float] = typer.Option(
+        None, "--reentry-buffer-percent",
+        help="Blocks re-entry until price closes this percent above a recovery baseline; only for "
+        "--reentry-policy stop-loss-recovery (baseline = the original entry price) or "
+        "trailing-stop-recovery (baseline = the trailing-stop level that fired)",
+    ),
+    reentry_recovery_milestones_back: int = typer.Option(
+        0, "--reentry-recovery-milestones-back",
+        help="Only for --reentry-policy trailing-stop-recovery: how many milestone-gain-trailing-stop "
+        "milestones to walk back from the peak reached before using that milestone's own stop level as the "
+        "recovery baseline, instead of the exact level that fired (0, the default) -- e.g. 2 on a trade that "
+        "ratcheted up to milestone 5 uses milestone 3's level instead",
     ),
     fill_timing: str = typer.Option(
         "close", "--fill-timing",
@@ -409,11 +489,14 @@ def backtest(
         help="Disable SEC/FINRA regulatory sell fees (on by default, layered on top of the chosen commission)",
     ),
     benchmark: list[str] = typer.Option(
-        ["SPY"], "--benchmark", help="Market-index benchmark symbol(s) to compare against, repeatable"
+        ["SPY"], "--benchmark",
+        help="Benchmark(s) to compare against, repeatable. Grammar: SYMBOLS[:MODE] -- SYMBOLS is one ticker "
+        "(SPY), a '+'-joined basket (AAPL+MSFT+GOOGL), or bare 'buy-and-hold' for the strategy's own traded "
+        "universe; MODE is 'buy-and-hold' (default, may be omitted) or 'strategy' to run the CURRENT "
+        "strategy's own rules against SYMBOLS instead of just holding it, e.g. SPY:strategy",
     ),
     no_benchmark: bool = typer.Option(
-        False, "--no-benchmark",
-        help="Skip fetching external benchmark symbols (the same-universe buy & hold is always included)",
+        False, "--no-benchmark", help="Skip every benchmark, external symbols and/or buy-and-hold alike",
     ),
     out: Path = typer.Option(
         Path("charts"), "--out", "-o", help="Directory for the HTML chart"
@@ -483,9 +566,19 @@ def backtest(
                 trailing_stop_atr_multiplier,
                 trailing_stop_price_rise_percent,
                 trailing_stop_stop_rise_percent,
+                trailing_stop_milestone_size_percent,
+                trailing_stop_stop_above_prev_milestone_percent,
+            )
+            # --stop-loss-percent takes a positive magnitude (unchanged CLI
+            # convention) -- flipped to the signed offset EntryStop.percent
+            # actually stores (see entry_stop.py).
+            resolved_entry_stop = resolve_entry_stop(
+                -stop_loss_percent if stop_loss_percent is not None else None,
+                early_profit_guard_min_gain_percent,
+                early_profit_guard_stop_above_entry_percent,
             )
             resolved_reentry_policy = resolve_reentry_policy(
-                reentry_policy_name, reentry_cooldown_bars, reentry_recovery_percent
+                reentry_policy_name, reentry_cooldown_bars, reentry_buffer_percent, reentry_recovery_milestones_back
             )
             # This CLI currently only wires up SMAThresholdStrategy's and
             # ComposerHolyGrailStrategy's own params -- a third registered
@@ -499,13 +592,13 @@ def backtest(
                     buy_threshold_percent=buy_threshold_percent,
                     sell_threshold_percent=sell_threshold_percent,
                     positive_slope_window=positive_slope_window,
-                    entry_stop_loss_percent=stop_loss_percent,
+                    entry_stop=resolved_entry_stop,
                     trailing_stop=resolved_trailing_stop,
                     reentry_policy=resolved_reentry_policy,
                 )
             elif strategy_cls is ComposerHolyGrailStrategy:
                 strategy = ComposerHolyGrailStrategy(
-                    entry_stop_loss_percent=stop_loss_percent,
+                    entry_stop=resolved_entry_stop,
                     trailing_stop=resolved_trailing_stop,
                     reentry_policy=resolved_reentry_policy,
                 )
@@ -541,8 +634,12 @@ def backtest(
         strategy.warmup_bars,
         strategy.trailing_stop.warmup_bars if strategy.trailing_stop is not None else 0,
     )
+    benchmark_specs, external_benchmark_symbols, strategy_mode_benchmark_symbols = _resolve_benchmarks(
+        benchmark_symbols
+    )
     universe, benchmark_bars, symbol_info, common_start, common_end = _fetch_universe(
-        resolved_symbols, resolved_start, resolved_end, res, benchmark_symbols, warmup_bars, source
+        resolved_symbols, resolved_start, resolved_end, res, external_benchmark_symbols, warmup_bars, source,
+        strategy_mode_benchmark_symbols,
     )
 
     engine = BacktestEngine(
@@ -557,21 +654,22 @@ def backtest(
     )
     with console.status("Running backtest..."):
         result = engine.run(
-            universe, initial_capital=resolved_capital, benchmark_bars=benchmark_bars, display_start=common_start
+            universe, initial_capital=resolved_capital, benchmark_bars=benchmark_bars, display_start=common_start,
+            benchmark_specs=benchmark_specs,
         )
 
     sm, ss = result.strategy_metrics, result.strategy_trade_statistics
     typer.echo(
         f"Strategy:  total return {sm.total_return:+.2%}  CAGR {sm.cagr:+.2%}  "
-        f"Sharpe {sm.sharpe:.2f}  max DD {sm.max_drawdown:.2%}  trades {ss.num_trades}  "
-        f"win rate {ss.win_rate_percent:.1f}%  fees ${sm.total_fees_paid:,.2f}"
+        f"Sharpe {sm.sharpe:.2f}  volatility {sm.volatility:.2%}  max DD {sm.max_drawdown:.2%}  "
+        f"trades {ss.num_trades}  win rate {ss.win_rate_percent:.1f}%  fees ${sm.total_fees_paid:,.2f}"
     )
     for bench in result.benchmarks:
         bm, bs = bench.metrics, bench.trade_statistics
         typer.echo(
             f"{bench.label}: total return {bm.total_return:+.2%}  CAGR {bm.cagr:+.2%}  "
-            f"Sharpe {bm.sharpe:.2f}  max DD {bm.max_drawdown:.2%}  trades {bs.num_trades}  "
-            f"fees ${bm.total_fees_paid:,.2f}"
+            f"Sharpe {bm.sharpe:.2f}  volatility {bm.volatility:.2%}  max DD {bm.max_drawdown:.2%}  "
+            f"trades {bs.num_trades}  fees ${bm.total_fees_paid:,.2f}"
         )
 
     name = "-".join(result.symbols)
@@ -585,17 +683,22 @@ def backtest(
         )
         if strategy.positive_slope_window is not None:
             filename += f"-posSlopeW{strategy.positive_slope_window}"
-        if strategy.entry_stop_loss_percent is not None:
-            filename += f"-stop{_fmt(strategy.entry_stop_loss_percent)}"
+        if strategy.entry_stop is not None:
+            filename += f"-stop{_fmt(abs(strategy.entry_stop.percent))}"
+            if strategy.entry_stop.early_profit_guard is not None:
+                filename += (
+                    f"-guard{_fmt(strategy.entry_stop.early_profit_guard.min_gain_percent)}"
+                    f"x{_fmt(strategy.entry_stop.early_profit_guard.stop_above_entry_percent)}"
+                )
         if strategy.trailing_stop is not None:
             if isinstance(strategy.trailing_stop, PercentTrailingStop):
                 filename += f"-trailPct{_fmt(strategy.trailing_stop.percent)}"
             elif isinstance(strategy.trailing_stop, ChandelierTrailingStop):
                 filename += f"-trailAtr{strategy.trailing_stop.period}x{_fmt(strategy.trailing_stop.multiplier)}"
-            elif isinstance(strategy.trailing_stop, SteppedGainCaptureTrailingStop):
+            elif isinstance(strategy.trailing_stop, MilestoneGainCaptureTrailingStop):
                 filename += (
-                    f"-trailStepGain{_fmt(strategy.trailing_stop.price_rise_percent)}"
-                    f"x{_fmt(strategy.trailing_stop.stop_rise_percent)}"
+                    f"-trailMilestoneGain{_fmt(strategy.trailing_stop.milestone_size_percent)}"
+                    f"x{_fmt(strategy.trailing_stop.stop_above_prev_milestone_percent)}"
                 )
             elif isinstance(strategy.trailing_stop, GainCaptureTrailingStop):
                 filename += (
@@ -603,12 +706,20 @@ def backtest(
                     f"x{_fmt(strategy.trailing_stop.stop_rise_percent)}"
                 )
         if strategy.reentry_policy is not None and not isinstance(strategy.reentry_policy, AlwaysReentryPolicy):
-            if isinstance(strategy.reentry_policy, CooldownReentryPolicy):
-                filename += f"-reentryCooldown{strategy.reentry_policy.cooldown_bars}"
-            elif isinstance(strategy.reentry_policy, FreshConfirmationReentryPolicy):
-                filename += "-reentryFresh"
-            elif isinstance(strategy.reentry_policy, StopRecoveryReentryPolicy):
-                filename += f"-reentryRecover{_fmt(strategy.reentry_policy.recovery_percent)}"
+            if isinstance(strategy.reentry_policy, StopLossCooldownReentryPolicy):
+                filename += f"-reentrySLCooldown{strategy.reentry_policy.cooldown_bars}"
+            elif isinstance(strategy.reentry_policy, TrailingStopCooldownReentryPolicy):
+                filename += f"-reentryTSCooldown{strategy.reentry_policy.cooldown_bars}"
+            elif isinstance(strategy.reentry_policy, StopLossFreshConfirmationReentryPolicy):
+                filename += "-reentrySLFresh"
+            elif isinstance(strategy.reentry_policy, TrailingStopFreshConfirmationReentryPolicy):
+                filename += "-reentryTSFresh"
+            elif isinstance(strategy.reentry_policy, StopLossRecoveryReentryPolicy):
+                filename += f"-reentrySLRecover{_fmt(strategy.reentry_policy.reentry_buffer_percent)}"
+            elif isinstance(strategy.reentry_policy, TrailingStopRecoveryReentryPolicy):
+                filename += f"-reentryTSRecover{_fmt(strategy.reentry_policy.reentry_buffer_percent)}"
+                if strategy.reentry_policy.milestones_back:
+                    filename += f"Back{strategy.reentry_policy.milestones_back}"
     if commission_description != "alpaca":
         filename += f"-{commission_description}"
     if resolved_fill_timing is FillTiming.NEXT_OPEN:
@@ -649,9 +760,19 @@ def optimize(
         None, "--stop-loss-percent", "--initial-stop-loss-percent",
         help="Fixed value or start:stop:step; omit to disable entirely",
     ),
+    early_profit_guard_min_gain_percent: Optional[float] = typer.Option(
+        None, "--early-profit-guard-min-gain-percent",
+        help="Fixed for the whole sweep (not itself sweepable); only with --stop-loss-percent. Requires "
+        "--early-profit-guard-stop-above-entry-percent too",
+    ),
+    early_profit_guard_stop_above_entry_percent: Optional[float] = typer.Option(
+        None, "--early-profit-guard-stop-above-entry-percent",
+        help="Fixed for the whole sweep (not itself sweepable); only with "
+        "--early-profit-guard-min-gain-percent",
+    ),
     trailing_stop_mode: Optional[str] = typer.Option(
         None, "--trailing-stop-mode",
-        help="Fixed for the whole sweep (not itself sweepable): percent, atr, gain-capture, stepped-gain; "
+        help="Fixed for the whole sweep (not itself sweepable): percent, atr, gain-capture, milestone-gain; "
         "omit to disable",
     ),
     trailing_stop_percent: Optional[str] = typer.Option(
@@ -668,23 +789,38 @@ def optimize(
     ),
     trailing_stop_price_rise_percent: Optional[str] = typer.Option(
         None, "--trailing-stop-price-rise-percent",
-        help="Fixed value or start:stop:step; only for --trailing-stop-mode gain-capture/stepped-gain",
+        help="Fixed value or start:stop:step; only for --trailing-stop-mode gain-capture",
     ),
     trailing_stop_stop_rise_percent: Optional[str] = typer.Option(
         None, "--trailing-stop-stop-rise-percent",
-        help="Fixed value or start:stop:step; only for --trailing-stop-mode gain-capture/stepped-gain",
+        help="Fixed value or start:stop:step; only for --trailing-stop-mode gain-capture",
+    ),
+    trailing_stop_milestone_size_percent: Optional[str] = typer.Option(
+        None, "--trailing-stop-milestone-size-percent",
+        help="Fixed value or start:stop:step; only for --trailing-stop-mode milestone-gain",
+    ),
+    trailing_stop_stop_above_prev_milestone_percent: Optional[str] = typer.Option(
+        None, "--trailing-stop-stop-above-prev-milestone-percent",
+        help="Fixed value or start:stop:step; only for --trailing-stop-mode milestone-gain",
     ),
     reentry_policy_name: str = typer.Option(
         "always", "--reentry-policy",
-        help="Fixed for the whole sweep (not itself sweepable): always, cooldown, fresh-confirmation, "
-        "stop-recovery",
+        help="Fixed for the whole sweep (not itself sweepable): always, stop-loss-cooldown, "
+        "trailing-stop-cooldown, stop-loss-fresh-confirmation, trailing-stop-fresh-confirmation, "
+        "stop-loss-recovery, trailing-stop-recovery",
     ),
     reentry_cooldown_bars: Optional[str] = typer.Option(
-        None, "--reentry-cooldown-bars", help="Fixed value or start:stop:step; only for --reentry-policy cooldown"
+        None, "--reentry-cooldown-bars",
+        help="Fixed value or start:stop:step; only for --reentry-policy "
+        "stop-loss-cooldown/trailing-stop-cooldown",
     ),
-    reentry_recovery_percent: Optional[str] = typer.Option(
-        None, "--reentry-recovery-percent",
-        help="Fixed value or start:stop:step; only for --reentry-policy stop-recovery",
+    reentry_buffer_percent: Optional[str] = typer.Option(
+        None, "--reentry-buffer-percent",
+        help="Fixed value or start:stop:step; only for --reentry-policy stop-loss-recovery/trailing-stop-recovery",
+    ),
+    reentry_recovery_milestones_back: str = typer.Option(
+        "0", "--reentry-recovery-milestones-back",
+        help="Fixed value or start:stop:step; only for --reentry-policy trailing-stop-recovery",
     ),
     fill_timing: str = typer.Option("close", "--fill-timing", help="close or next_open, fixed for the whole sweep"),
     allow_fractional_shares: bool = typer.Option(False, "--allow-fractional-shares"),
@@ -699,7 +835,11 @@ def optimize(
     commission_min: float = typer.Option(0.0, "--commission-min"),
     commission_max_percent_of_trade: Optional[float] = typer.Option(None, "--commission-max-percent-of-trade"),
     no_regulatory_fees: bool = typer.Option(False, "--no-regulatory-fees"),
-    benchmark: list[str] = typer.Option(["SPY"], "--benchmark", help="Market-index benchmark symbol(s), repeatable"),
+    benchmark: list[str] = typer.Option(
+        ["SPY"], "--benchmark",
+        help="Benchmark(s), repeatable. SYMBOLS[:MODE] -- see `pf backtest --help` for the full grammar "
+        "(baskets via '+', MODE=strategy to run the current strategy on SYMBOLS instead of holding it)",
+    ),
     no_benchmark: bool = typer.Option(False, "--no-benchmark"),
     optimize_for: str = typer.Option(
         "sharpe", "--optimize-for", help="Metric to rank combinations by: " + ", ".join(OBJECTIVES)
@@ -760,7 +900,7 @@ def optimize(
         if positive_slope_window is not None:
             swept_raw["positive_slope_window"] = parse_sweep_int(positive_slope_window)
         if stop_loss_percent is not None:
-            swept_raw["entry_stop_loss_percent"] = parse_sweep_float(stop_loss_percent)
+            swept_raw["entry_stop_percent"] = parse_sweep_float(stop_loss_percent)
         if trailing_stop_mode is not None:
             mode_key = trailing_stop_mode.strip().lower()
             if mode_key == "percent":
@@ -770,28 +910,46 @@ def optimize(
             elif mode_key == "atr":
                 swept_raw["trailing_stop_atr_period"] = parse_sweep_int(trailing_stop_atr_period)
                 swept_raw["trailing_stop_atr_multiplier"] = parse_sweep_float(trailing_stop_atr_multiplier)
-            elif mode_key in ("gain-capture", "stepped-gain"):
+            elif mode_key == "gain-capture":
                 if trailing_stop_price_rise_percent is None or trailing_stop_stop_rise_percent is None:
                     _fail(
                         "--trailing-stop-price-rise-percent and --trailing-stop-stop-rise-percent are "
-                        f"required when --trailing-stop-mode is '{mode_key}'"
+                        "required when --trailing-stop-mode is 'gain-capture'"
                     )
                 swept_raw["trailing_stop_price_rise_percent"] = parse_sweep_float(trailing_stop_price_rise_percent)
                 swept_raw["trailing_stop_stop_rise_percent"] = parse_sweep_float(trailing_stop_stop_rise_percent)
+            elif mode_key == "milestone-gain":
+                if (
+                    trailing_stop_milestone_size_percent is None
+                    or trailing_stop_stop_above_prev_milestone_percent is None
+                ):
+                    _fail(
+                        "--trailing-stop-milestone-size-percent and "
+                        "--trailing-stop-stop-above-prev-milestone-percent are both required when "
+                        "--trailing-stop-mode is 'milestone-gain'"
+                    )
+                swept_raw["trailing_stop_milestone_size_percent"] = parse_sweep_float(
+                    trailing_stop_milestone_size_percent
+                )
+                swept_raw["trailing_stop_stop_above_prev_milestone_percent"] = parse_sweep_float(
+                    trailing_stop_stop_above_prev_milestone_percent
+                )
             else:
                 _fail(
                     f"Unknown --trailing-stop-mode '{trailing_stop_mode}'. "
-                    "Valid options: percent, atr, gain-capture, stepped-gain"
+                    "Valid options: percent, atr, gain-capture, milestone-gain"
                 )
         reentry_key = reentry_policy_name.strip().lower()
-        if reentry_key == "cooldown":
+        if reentry_key in ("stop-loss-cooldown", "trailing-stop-cooldown"):
             if reentry_cooldown_bars is None:
-                _fail("--reentry-cooldown-bars is required when --reentry-policy is 'cooldown'")
+                _fail(f"--reentry-cooldown-bars is required when --reentry-policy is '{reentry_key}'")
             swept_raw["reentry_cooldown_bars"] = parse_sweep_int(reentry_cooldown_bars)
-        elif reentry_key == "stop-recovery":
-            if reentry_recovery_percent is None:
-                _fail("--reentry-recovery-percent is required when --reentry-policy is 'stop-recovery'")
-            swept_raw["reentry_recovery_percent"] = parse_sweep_float(reentry_recovery_percent)
+        elif reentry_key in ("stop-loss-recovery", "trailing-stop-recovery"):
+            if reentry_buffer_percent is None:
+                _fail(f"--reentry-buffer-percent is required when --reentry-policy is '{reentry_key}'")
+            swept_raw["reentry_buffer_percent"] = parse_sweep_float(reentry_buffer_percent)
+            if reentry_key == "trailing-stop-recovery":
+                swept_raw["reentry_recovery_milestones_back"] = parse_sweep_int(reentry_recovery_milestones_back)
         if cash_yield_percent is not None:
             swept_raw["cash_yield_percent"] = parse_sweep_float(cash_yield_percent)
     except ValueError as exc:
@@ -832,8 +990,12 @@ def optimize(
     )
     worst_case_warmup = max(max_window + max_slope_window, max_atr_period)
 
+    benchmark_specs, external_benchmark_symbols, strategy_mode_benchmark_symbols = _resolve_benchmarks(
+        [] if no_benchmark else benchmark
+    )
     universe, benchmark_bars, symbol_info, common_start, common_end = _fetch_universe(
-        symbols, start, resolved_end, res, [] if no_benchmark else benchmark, worst_case_warmup, source
+        symbols, start, resolved_end, res, external_benchmark_symbols, worst_case_warmup, source,
+        strategy_mode_benchmark_symbols,
     )
 
     param_names = list(swept.keys())
@@ -852,9 +1014,23 @@ def optimize(
                     params.get("trailing_stop_atr_multiplier", 3.0),
                     params.get("trailing_stop_price_rise_percent"),
                     params.get("trailing_stop_stop_rise_percent"),
+                    params.get("trailing_stop_milestone_size_percent"),
+                    params.get("trailing_stop_stop_above_prev_milestone_percent"),
+                )
+                # --stop-loss-percent takes a positive magnitude (unchanged CLI
+                # convention) -- flipped to the signed offset EntryStop.percent
+                # actually stores (see entry_stop.py).
+                entry_stop_percent = params.get("entry_stop_percent")
+                resolved_entry_stop = resolve_entry_stop(
+                    -entry_stop_percent if entry_stop_percent is not None else None,
+                    early_profit_guard_min_gain_percent,
+                    early_profit_guard_stop_above_entry_percent,
                 )
                 resolved_reentry_policy = resolve_reentry_policy(
-                    reentry_policy_name, params.get("reentry_cooldown_bars"), params.get("reentry_recovery_percent")
+                    reentry_policy_name,
+                    params.get("reentry_cooldown_bars"),
+                    params.get("reentry_buffer_percent"),
+                    params.get("reentry_recovery_milestones_back", 0),
                 )
                 strategy = strategy_cls(
                     window=params["window"],
@@ -863,7 +1039,7 @@ def optimize(
                     buy_threshold_percent=params["buy_threshold_percent"],
                     sell_threshold_percent=params["sell_threshold_percent"],
                     positive_slope_window=params.get("positive_slope_window"),
-                    entry_stop_loss_percent=params.get("entry_stop_loss_percent"),
+                    entry_stop=resolved_entry_stop,
                     trailing_stop=resolved_trailing_stop,
                     reentry_policy=resolved_reentry_policy,
                 )
@@ -878,7 +1054,8 @@ def optimize(
                 cash_yield_percent=params.get("cash_yield_percent"),
             )
             result = engine.run(
-                universe, initial_capital=capital, benchmark_bars=benchmark_bars, display_start=common_start
+                universe, initial_capital=capital, benchmark_bars=benchmark_bars, display_start=common_start,
+                benchmark_specs=benchmark_specs,
             )
             m, s = result.strategy_metrics, result.strategy_trade_statistics
             results.append(SweepResult(

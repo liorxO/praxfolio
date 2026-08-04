@@ -7,7 +7,7 @@ import pandas as pd
 from praxfolio.models import BarSeries
 from praxfolio.strategies import BuyAndHoldStrategy, Strategy
 
-from .benchmark import Benchmark
+from .benchmark import Benchmark, BenchmarkSpec
 from .fees import CommissionSchedule, CompositeCommissionSchedule, RegulatorySellFees
 from .fill_timing import FillTiming
 from .metrics import compute_metrics
@@ -17,11 +17,14 @@ from .walk import walk
 
 
 class BacktestEngine:
-    """Runs a Strategy over a universe of symbols, plus one or more
-    Benchmark comparisons (an equal-weight buy & hold of that same universe,
-    and optionally external market-index symbols like SPY), all using the
-    same initial_capital and commission schedule so the results are
-    directly comparable."""
+    """Runs a Strategy over a universe of symbols, plus zero or more
+    Benchmark comparisons (opt-in via run()'s benchmark_specs, see
+    parse_benchmark_spec in benchmark.py) -- an equal-weight buy & hold of
+    that same universe, external market-index symbols like SPY, custom
+    multi-symbol baskets, and/or the SAME strategy run against a different
+    symbol/basket instead of just holding it -- all using the same
+    initial_capital and commission schedule so the results are directly
+    comparable."""
 
     def __init__(
         self,
@@ -54,6 +57,7 @@ class BacktestEngine:
         universe: dict[str, BarSeries],
         initial_capital: float = 100_000.0,
         benchmark_bars: dict[str, BarSeries] | None = None,
+        benchmark_specs: list[BenchmarkSpec] | None = None,
         display_start: pd.Timestamp | None = None,
     ) -> BacktestResult:
         """`universe` may include extra history before `display_start` purely
@@ -64,6 +68,18 @@ class BacktestEngine:
         lines) are trimmed back to `display_start` onward, so the warm-up
         period is never traded on and never shows up in the report. None
         (the default) uses `universe` as-is, unchanged from before.
+
+        benchmark_specs: the parsed `benchmarks` list (see
+        parse_benchmark_spec in benchmark.py) -- each entry becomes one
+        result.benchmarks row, either a same-universe or external buy & hold
+        (spec.symbols is None or a real ticker/basket, mode="buy-and-hold"),
+        or the strategy's own rules run against a different symbol/basket
+        (mode="strategy"). Empty/None means no benchmarks at all -- opt-in,
+        not automatic, for every kind. `benchmark_bars` is the pool of
+        already-fetched external symbol data a spec's symbols draw from (for
+        mode="strategy" specs, these need the SAME warmup treatment as
+        `universe` -- see cli.py's _fetch_universe); spec.symbols=None draws
+        from `universe` itself instead, needing no separate entry here.
         """
         if not universe:
             raise ValueError("BacktestEngine.run needs a non-empty universe")
@@ -106,47 +122,81 @@ class BacktestEngine:
                 for sym, lines in secondary_indicators_by_symbol.items()
             }
 
-        # BuyAndHoldStrategy buys on literally the first bar of whatever
-        # BarSeries it's handed (see buy_and_hold.py) -- it has no concept of
-        # display_start the way walk()'s calendar restriction does. If
-        # `universe` includes warm-up rows before display_start, passing it
-        # here as-is would make this benchmark "buy" on a warm-up date that
-        # display_start's calendar restriction then excludes entirely,
-        # silently producing zero trades (confirmed empirically). Trimming
-        # back to display_start first sidesteps that -- this benchmark's own
-        # bars then start exactly where the strategy's walk starts trading,
-        # same as before warm-up existed.
-        benchmark_universe = (
-            {
-                sym: BarSeries(symbol=bars.symbol, resolution=bars.resolution, df=bars.df.loc[display_start:])
-                for sym, bars in universe.items()
-            }
-            if display_start is not None
-            else universe
-        )
-        # ':' between the symbol list and "Buy & Hold" so a multi-symbol list
-        # doesn't read as one more comma-joined item alongside it -- matters
-        # even more once multiple benchmark labels get joined together
-        # elsewhere (e.g. the Configuration table's Benchmarks row, which
-        # joins with ';' for the same reason).
-        benchmarks = [
-            self._run_benchmark(
-                f"{', '.join(universe.keys())}: Buy & Hold",
-                benchmark_universe,
-                commission,
-                initial_capital,
-                self.fill_timing,
-                self.allow_fractional_shares,
-                self.cash_yield_percent,
-            )
-        ]
-        for symbol, bars in (benchmark_bars or {}).items():
-            benchmarks.append(
-                self._run_benchmark(
-                    f"{symbol}: Buy & Hold", {symbol: bars}, commission, initial_capital,
-                    self.fill_timing, self.allow_fractional_shares, self.cash_yield_percent,
+        # ':' between the symbol list and the mode label ("Buy & Hold" or the
+        # strategy name) so a multi-symbol list doesn't read as one more
+        # comma-joined item alongside it -- matters even more once multiple
+        # benchmark labels get joined together elsewhere (e.g. the
+        # Configuration table's Benchmarks row, which joins with ';' for the
+        # same reason).
+        # A spec's symbol can be EITHER a fetched external one (benchmark_bars)
+        # OR one already being traded (universe) -- cli.py's _fetch_universe
+        # skips re-fetching a benchmark symbol that's already in the traded
+        # universe, so this pool covers both without assuming which one a
+        # given spec symbol lives in.
+        benchmark_symbol_pool = {**(benchmark_bars or {}), **universe}
+        benchmarks = []
+        for spec in benchmark_specs or []:
+            if spec.symbols is None:
+                # BuyAndHoldStrategy buys on literally the first bar of
+                # whatever BarSeries it's handed (see buy_and_hold.py) -- it
+                # has no concept of display_start the way walk()'s calendar
+                # restriction does. If `universe` includes warm-up rows
+                # before display_start, passing it here as-is would make
+                # this benchmark "buy" on a warm-up date that
+                # display_start's calendar restriction then excludes
+                # entirely, silently producing zero trades (confirmed
+                # empirically). Trimming back to display_start first
+                # sidesteps that -- this benchmark's own bars then start
+                # exactly where the strategy's walk starts trading, same as
+                # before warm-up existed.
+                spec_universe = (
+                    {
+                        sym: BarSeries(symbol=bars.symbol, resolution=bars.resolution, df=bars.df.loc[display_start:])
+                        for sym, bars in universe.items()
+                    }
+                    if display_start is not None
+                    else universe
                 )
-            )
+                benchmarks.append(
+                    self._run_benchmark(
+                        f"{', '.join(universe.keys())}: Buy & Hold", spec_universe, commission, initial_capital,
+                        self.fill_timing, self.allow_fractional_shares, self.cash_yield_percent,
+                        is_same_universe=True,
+                    )
+                )
+                continue
+            spec_bars = {sym: benchmark_symbol_pool[sym] for sym in spec.symbols}
+            label_symbols = ", ".join(spec.symbols)
+            if spec.mode == "strategy":
+                # Unlike buy-and-hold above, this DOES need display_start
+                # passed through (not a pre-trim) -- spec_bars here is
+                # already warmup-extended the same way `universe` is (see
+                # cli.py's _fetch_universe), so the real strategy's own
+                # indicators need that pre-display_start history to be
+                # valid from day 1, exactly like the strategy's own walk
+                # above.
+                benchmarks.append(
+                    self._run_benchmark(
+                        f"{label_symbols}: {self.strategy_name}", spec_bars, commission, initial_capital,
+                        self.fill_timing, self.allow_fractional_shares, self.cash_yield_percent,
+                        mode="strategy", display_start=display_start,
+                    )
+                )
+            else:
+                trimmed = (
+                    {
+                        sym: BarSeries(symbol=bars.symbol, resolution=bars.resolution, df=bars.df.loc[display_start:])
+                        for sym, bars in spec_bars.items()
+                    }
+                    if display_start is not None
+                    else spec_bars
+                )
+                benchmarks.append(
+                    self._run_benchmark(
+                        f"{label_symbols}: Buy & Hold", trimmed, commission, initial_capital,
+                        self.fill_timing, self.allow_fractional_shares, self.cash_yield_percent,
+                    )
+                )
 
         first = next(iter(universe.values()))
         return BacktestResult(
@@ -179,18 +229,19 @@ class BacktestEngine:
         bars_by_symbol: dict[str, BarSeries],
         initial_capital: float = 100_000.0,
         benchmark_bars: dict[str, BarSeries] | None = None,
+        benchmark_specs: list[BenchmarkSpec] | None = None,
     ) -> dict[str, BacktestResult]:
         """Run the strategy independently on each symbol -- full
         initial_capital for each, not split across them -- for comparing how
         the same strategy performs across different underlyings, instead of
         blending them into one shared portfolio (that's what `run` does)."""
         return {
-            symbol: self.run({symbol: bars}, initial_capital, benchmark_bars)
+            symbol: self.run({symbol: bars}, initial_capital, benchmark_bars, benchmark_specs)
             for symbol, bars in bars_by_symbol.items()
         }
 
-    @staticmethod
     def _run_benchmark(
+        self,
         label: str,
         universe: dict[str, BarSeries],
         commission: CommissionSchedule,
@@ -198,17 +249,33 @@ class BacktestEngine:
         fill_timing: FillTiming,
         allow_fractional_shares: bool = False,
         cash_yield_percent: float | None = None,
+        is_same_universe: bool = False,
+        mode: str = "buy-and-hold",
+        display_start: pd.Timestamp | None = None,
     ) -> Benchmark:
-        # No display_start param here (unlike the strategy's own walk()
-        # call above) -- BuyAndHoldStrategy buys on literally the first bar
-        # of whatever it's given, so its universe must already be trimmed to
-        # the display window before reaching this point (see
-        # benchmark_universe above), not restricted after the fact via
-        # walk()'s calendar filter.
-        equity, trades = walk(
-            BuyAndHoldStrategy(), universe, commission, initial_capital, fill_timing,
-            allow_fractional_shares=allow_fractional_shares, cash_yield_percent=cash_yield_percent,
-        )
+        if mode == "strategy":
+            # The SAME active strategy, not BuyAndHoldStrategy -- unlike the
+            # buy-and-hold branch below, `universe` here is expected to
+            # already be warmup-extended (see cli.py's _fetch_universe),
+            # and display_start is passed straight through to walk() rather
+            # than pre-trimming, exactly mirroring the strategy's own walk()
+            # call in run() above -- a real strategy's indicators need that
+            # pre-display_start history to be valid from day 1.
+            equity, trades = walk(
+                self.strategy, universe, commission, initial_capital, fill_timing,
+                display_start=display_start, allow_fractional_shares=allow_fractional_shares,
+                cash_yield_percent=cash_yield_percent,
+            )
+        else:
+            # No display_start param here -- BuyAndHoldStrategy buys on
+            # literally the first bar of whatever it's given, so its
+            # universe must already be trimmed to the display window before
+            # reaching this point (see run()'s own trimming above), not
+            # restricted after the fact via walk()'s calendar filter.
+            equity, trades = walk(
+                BuyAndHoldStrategy(), universe, commission, initial_capital, fill_timing,
+                allow_fractional_shares=allow_fractional_shares, cash_yield_percent=cash_yield_percent,
+            )
         return Benchmark(
             label=label,
             equity=equity,
@@ -216,4 +283,5 @@ class BacktestEngine:
             metrics=compute_metrics(equity, trades),
             trade_statistics=compute_trade_statistics(trades),
             trades=trades,
+            is_same_universe=is_same_universe,
         )

@@ -12,7 +12,7 @@ from praxfolio.models import BarSeries
 
 class TrailingStop(ABC):
     """A path-dependent protective stop that ratchets with a position's
-    favorable excursion -- engine-owned like Strategy.entry_stop_loss_percent (not
+    favorable excursion -- engine-owned like Strategy.entry_stop (not
     strategy-specific), checked in walk.py's exits loop against whichever
     price fill_timing already resolved for that bar."""
 
@@ -61,7 +61,7 @@ class TrailingStop(ABC):
         clear WHICH rule and WHAT threshold caused the exit."""
         return f"Trailing stop: price {price:.2f} <= stop {stop:.2f} (best price since entry {best_price_since_entry:.2f})"
 
-    def current_step(
+    def current_milestone(
         self,
         t: pd.Timestamp,
         entry_price: float,
@@ -69,9 +69,9 @@ class TrailingStop(ABC):
         reference: pd.Series | None,
     ) -> int | None:
         """Current discrete milestone number for stops that ratchet in
-        distinct steps (e.g. SteppedGainCaptureTrailingStop) -- None for
-        continuous/rolling stops with no such concept. Purely for chart
-        annotation (a small step-reached marker); never affects
+        distinct milestones (e.g. MilestoneGainCaptureTrailingStop) -- None
+        for continuous/rolling stops with no such concept. Purely for chart
+        annotation (a small milestone-reached marker); never affects
         stop_price() itself."""
         return None
 
@@ -175,71 +175,81 @@ class GainCaptureTrailingStop(TrailingStop):
 
 
 @dataclass
-class SteppedGainCaptureTrailingStop(TrailingStop):
+class MilestoneGainCaptureTrailingStop(TrailingStop):
     """A staircase sibling to GainCaptureTrailingStop: flat between
     milestones instead of a smooth ramp. Milestones are cumulative from
-    entry -- every complete `price_rise_percent` of (peak) gain since entry
-    reaches one more milestone, at (theoretical) price level
-    milestone_price(n) = entry * (1 + n*price_rise_percent/100).
+    entry -- every complete `milestone_size_percent` of (peak) gain since
+    entry reaches one more milestone, at (theoretical) price level
+    milestone_price(n) = entry * (1 + n*milestone_size_percent/100).
 
-    The STOP at milestone n sits `stop_rise_percent` above the PREVIOUS
-    milestone's own PRICE level -- not the previous milestone's stop, and
-    not entry: stop(n) = milestone_price(n-1) * (1 + stop_rise_percent/100),
-    where milestone_price(0) = entry_price. So step 1's stop is
-    stop_rise_percent above entry; step 2's stop jumps to stop_rise_percent
-    above wherever step 1 actually got crossed (roughly
-    entry*(1+price_rise_percent/100)) -- a much bigger jump than
-    stop_rise_percent alone, since it's measured off the (larger)
-    price_rise_percent milestone spacing, not off the previous stop
-    (confirmed with the user via a worked example: this replaces an earlier,
-    incorrect version of this class that compounded stop_rise_percent off
-    the previous STOP instead of the previous milestone's PRICE). The stop
-    stays one milestone behind the running price, by design.
-    stop_rise_percent must be smaller than price_rise_percent so the stop
-    stays below price at the instant each milestone fires (same reasoning
-    as GainCaptureTrailingStop).
+    The STOP at milestone n sits `stop_above_prev_milestone_percent` above
+    the PREVIOUS milestone's own PRICE level -- not the previous milestone's
+    stop, and not entry: stop(n) = milestone_price(n-1) *
+    (1 + stop_above_prev_milestone_percent/100), where
+    milestone_price(0) = entry_price. So milestone 1's stop is
+    stop_above_prev_milestone_percent above entry; milestone 2's stop jumps
+    to stop_above_prev_milestone_percent above wherever milestone 1 actually
+    got crossed (roughly entry*(1+milestone_size_percent/100)) -- a much
+    bigger jump than stop_above_prev_milestone_percent alone, since it's
+    measured off the (larger) milestone_size_percent spacing, not off the
+    previous stop (confirmed with the user via a worked example: this
+    replaces an earlier, incorrect version of this class that compounded
+    the stop percent off the previous STOP instead of the previous
+    milestone's PRICE). The stop stays one milestone behind the running
+    price, by design. stop_above_prev_milestone_percent must be smaller
+    than milestone_size_percent so the stop stays below price at the
+    instant each milestone fires (same reasoning as GainCaptureTrailingStop,
+    whose own price_rise_percent/stop_rise_percent are a DIFFERENT pair of
+    params for a continuous, not milestone-based, mechanism -- deliberately
+    not shared with this class despite the superficial similarity).
 
     Returns None (no stop yet) until the first milestone is reached --
     deliberately does NOT take its own initial-floor parameter. Pass
     --initial-stop-loss-percent (an alias for the engine's existing,
-    independent entry_stop_loss_percent) alongside this if you want
-    protection before the first milestone; that fixed stop is already
-    checked first, every bar, regardless of any trailing stop."""
+    independent Strategy.entry_stop) alongside this if you want protection
+    before the first milestone; that fixed stop is already checked first,
+    every bar, regardless of any trailing stop -- and its own
+    early_profit_guard (see entry_stop.py) can raise it above entry even
+    before this class's first milestone ever fires, if that floor alone
+    isn't reached soon enough."""
 
-    price_rise_percent: float
-    stop_rise_percent: float
+    milestone_size_percent: float
+    stop_above_prev_milestone_percent: float
 
     def __post_init__(self) -> None:
-        if self.price_rise_percent <= 0 or self.stop_rise_percent <= 0:
-            raise ValueError("price_rise_percent and stop_rise_percent must both be > 0")
-        if self.stop_rise_percent >= self.price_rise_percent:
-            raise ValueError("stop_rise_percent must be < price_rise_percent")
+        if self.milestone_size_percent <= 0 or self.stop_above_prev_milestone_percent <= 0:
+            raise ValueError("milestone_size_percent and stop_above_prev_milestone_percent must both be > 0")
+        if self.stop_above_prev_milestone_percent >= self.milestone_size_percent:
+            raise ValueError("stop_above_prev_milestone_percent must be < milestone_size_percent")
 
-    def _steps(self, entry_price: float, best_price_since_entry: float) -> int:
+    def _milestones(self, entry_price: float, best_price_since_entry: float) -> int:
         gain_percent = (best_price_since_entry - entry_price) / entry_price * 100
-        return math.floor(gain_percent / self.price_rise_percent)
+        return math.floor(gain_percent / self.milestone_size_percent)
 
-    def _previous_milestone_price(self, entry_price: float, steps: int) -> float:
-        return entry_price * (1 + (steps - 1) * self.price_rise_percent / 100)
+    def _previous_milestone_price(self, entry_price: float, milestones: int) -> float:
+        return entry_price * (1 + (milestones - 1) * self.milestone_size_percent / 100)
 
     def stop_price(self, t, entry_price, best_price_since_entry, reference) -> float | None:
-        steps = self._steps(entry_price, best_price_since_entry)
-        if steps <= 0:
+        milestones = self._milestones(entry_price, best_price_since_entry)
+        if milestones <= 0:
             return None
-        return self._previous_milestone_price(entry_price, steps) * (1 + self.stop_rise_percent / 100)
-
-    def explain(self, price, entry_price, best_price_since_entry, stop) -> str:
-        steps = self._steps(entry_price, best_price_since_entry)
-        previous_milestone_price = self._previous_milestone_price(entry_price, steps)
-        return (
-            f"Trailing stop (stepped-gain {self.price_rise_percent:.1f}%/{self.stop_rise_percent:.1f}%): "
-            f"milestone {steps} reached ({steps * self.price_rise_percent:.1f}% peak gain), stop locked at "
-            f"{self.stop_rise_percent:.1f}% above milestone {steps - 1}'s price ({previous_milestone_price:.2f}) "
-            f"= {stop:.2f}; price {price:.2f} fell below it"
+        return self._previous_milestone_price(entry_price, milestones) * (
+            1 + self.stop_above_prev_milestone_percent / 100
         )
 
-    def current_step(self, t, entry_price, best_price_since_entry, reference) -> int:
-        return max(0, self._steps(entry_price, best_price_since_entry))
+    def explain(self, price, entry_price, best_price_since_entry, stop) -> str:
+        milestones = self._milestones(entry_price, best_price_since_entry)
+        previous_milestone_price = self._previous_milestone_price(entry_price, milestones)
+        return (
+            f"Trailing stop (milestone-gain {self.milestone_size_percent:.1f}%/"
+            f"{self.stop_above_prev_milestone_percent:.1f}%): milestone {milestones} reached "
+            f"({milestones * self.milestone_size_percent:.1f}% peak gain), stop locked at "
+            f"{self.stop_above_prev_milestone_percent:.1f}% above milestone {milestones - 1}'s price "
+            f"({previous_milestone_price:.2f}) = {stop:.2f}; price {price:.2f} fell below it"
+        )
+
+    def current_milestone(self, t, entry_price, best_price_since_entry, reference) -> int:
+        return max(0, self._milestones(entry_price, best_price_since_entry))
 
 
 def resolve_trailing_stop(
@@ -249,9 +259,16 @@ def resolve_trailing_stop(
     atr_multiplier: float,
     gain_price_rise_percent: float | None,
     gain_stop_rise_percent: float | None,
+    milestone_size_percent: float | None = None,
+    milestone_stop_above_prev_percent: float | None = None,
 ) -> TrailingStop | None:
     """None (mode omitted) disables trailing stops entirely, mirroring
-    entry_stop_loss_percent=None."""
+    resolve_entry_stop's own percent=None convention. gain_price_rise_percent/
+    gain_stop_rise_percent are gain-capture-only; milestone_size_percent/
+    milestone_stop_above_prev_percent are milestone-gain-only -- despite the
+    superficial similarity between the two modes, they're deliberately
+    separate params (see MilestoneGainCaptureTrailingStop's own docstring),
+    not one shared pair."""
     if mode is None:
         return None
     key = mode.strip().lower()
@@ -270,13 +287,17 @@ def resolve_trailing_stop(
         return GainCaptureTrailingStop(
             price_rise_percent=gain_price_rise_percent, stop_rise_percent=gain_stop_rise_percent
         )
-    if key == "stepped-gain":
-        if gain_price_rise_percent is None or gain_stop_rise_percent is None:
+    if key == "milestone-gain":
+        if milestone_size_percent is None or milestone_stop_above_prev_percent is None:
             raise ValueError(
-                "--trailing-stop-price-rise-percent and --trailing-stop-stop-rise-percent are both required "
-                "when --trailing-stop-mode is 'stepped-gain'"
+                "--trailing-stop-milestone-size-percent and "
+                "--trailing-stop-stop-above-prev-milestone-percent are both required when "
+                "--trailing-stop-mode is 'milestone-gain'"
             )
-        return SteppedGainCaptureTrailingStop(
-            price_rise_percent=gain_price_rise_percent, stop_rise_percent=gain_stop_rise_percent
+        return MilestoneGainCaptureTrailingStop(
+            milestone_size_percent=milestone_size_percent,
+            stop_above_prev_milestone_percent=milestone_stop_above_prev_percent,
         )
-    raise ValueError(f"Unknown trailing stop mode '{mode}'. Valid options: percent, atr, gain-capture, stepped-gain")
+    raise ValueError(
+        f"Unknown trailing stop mode '{mode}'. Valid options: percent, atr, gain-capture, milestone-gain"
+    )

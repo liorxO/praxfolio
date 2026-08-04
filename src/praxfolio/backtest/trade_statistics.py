@@ -75,6 +75,14 @@ class TradeStatistics:
     # the typical worst unrealized loss (drawdown) a trade sat through
     # before working out or being closed.
 
+    average_trade_volatility_percent: float
+    # mean of Trade.volatility_percent across closed trades that have one
+    # (skips trades too short to define a std -- see that field's own
+    # docstring) -- the typical bar-to-bar choppiness of a HELD trade,
+    # distinct from average_favorable/adverse_excursion_percent above
+    # (those mark single best/worst POINTS, this measures how volatile the
+    # whole ride was). NaN if no closed trade had one defined.
+
     best_trade: Trade | None
     worst_trade: Trade | None
 
@@ -123,6 +131,11 @@ def compute_trade_statistics(trades: list[Trade]) -> TradeStatistics:
         sum(t.max_adverse_excursion_percent for t in closed) / len(closed) if closed else float("nan")
     )
 
+    trade_volatilities = [t.volatility_percent for t in closed if t.volatility_percent is not None]
+    average_trade_volatility_percent = (
+        sum(trade_volatilities) / len(trade_volatilities) if trade_volatilities else float("nan")
+    )
+
     max_consecutive_wins = _longest_streak(closed, winning=True)
     max_consecutive_losses = _longest_streak(closed, winning=False)
 
@@ -150,6 +163,7 @@ def compute_trade_statistics(trades: list[Trade]) -> TradeStatistics:
         average_r_multiple=average_r_multiple,
         average_favorable_excursion_percent=average_favorable_excursion_percent,
         average_adverse_excursion_percent=average_adverse_excursion_percent,
+        average_trade_volatility_percent=average_trade_volatility_percent,
         best_trade=best_trade,
         worst_trade=worst_trade,
     )

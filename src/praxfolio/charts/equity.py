@@ -18,17 +18,20 @@ from praxfolio.backtest import (
     BacktestResult,
     Benchmark,
     ChandelierTrailingStop,
-    CooldownReentryPolicy,
-    FreshConfirmationReentryPolicy,
     GainCaptureTrailingStop,
     Metrics,
+    MilestoneGainCaptureTrailingStop,
     PercentTrailingStop,
     ReentryPolicy,
-    SteppedGainCaptureTrailingStop,
-    StopRecoveryReentryPolicy,
+    StopLossCooldownReentryPolicy,
+    StopLossFreshConfirmationReentryPolicy,
+    StopLossRecoveryReentryPolicy,
     Trade,
     TradeStatistics,
     TrailingStop,
+    TrailingStopCooldownReentryPolicy,
+    TrailingStopFreshConfirmationReentryPolicy,
+    TrailingStopRecoveryReentryPolicy,
 )
 from praxfolio.models import SymbolInfo
 from praxfolio.strategies import IndicatorThresholdStrategy, SMAThresholdStrategy, Strategy
@@ -62,13 +65,14 @@ CATEGORICAL = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948",
 STATUS_GOOD = "#0ca30c"
 STATUS_SERIOUS = "#ec835a"
 STATUS_CRITICAL = "#d03b3b"
-# Green (buy/positive is the obvious color, per the Orders table's own
-# "Buy" text already using STATUS_GOOD) but a different green than
-# STATUS_GOOD itself, since that's ALSO the increasing-candle color shown
-# on the very same chart in Candles view -- a forest green, further from
-# STATUS_GOOD's brighter grass green than CATEGORICAL[1]'s teal-green
-# (already used elsewhere for indicator/benchmark lines) would be.
-BUY_COLOR = "#2e7d32"
+# Buy/sell trade-marker colors: deliberately a different AND brighter/more
+# saturated green/red than STATUS_GOOD/STATUS_CRITICAL, since those are ALSO
+# the increasing/decreasing candle colors shown on the very same chart in
+# Candles view -- the more vivid, higher-saturation shades here keep the
+# buy/sell arrows popping distinctly off the (more muted, natural-toned)
+# candle bodies instead of blending in as "more of the same green/red".
+BUY_COLOR = "#00c853"
+SELL_COLOR = "#ff1744"
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,7 @@ class Theme:
     status_serious: str
     status_critical: str
     buy_color: str
+    sell_color: str
 
 
 # The LIGHT theme mirrors the module-level constants above exactly (same
@@ -113,7 +118,7 @@ LIGHT_THEME = Theme(
     ink_primary=INK_PRIMARY, ink_secondary=INK_SECONDARY, ink_muted=INK_MUTED,
     gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER, table_header_fill=TABLE_HEADER_FILL,
     categorical=CATEGORICAL, status_good=STATUS_GOOD, status_serious=STATUS_SERIOUS,
-    status_critical=STATUS_CRITICAL, buy_color=BUY_COLOR,
+    status_critical=STATUS_CRITICAL, buy_color=BUY_COLOR, sell_color=SELL_COLOR,
 )
 DARK_THEME = Theme(
     is_dark=True,
@@ -132,7 +137,8 @@ DARK_THEME = Theme(
     status_good="#2fd12f",
     status_serious="#f2a181",
     status_critical="#e2585a",
-    buy_color="#66bb6a",
+    buy_color="#00e676",
+    sell_color="#ff5252",
 )
 
 
@@ -181,6 +187,7 @@ def _theme_css_vars(theme: Theme) -> dict[str, str]:
         "status-good-wash": _with_alpha(theme.status_good, 0.12),
         "status-serious-wash": _with_alpha(theme.status_serious, 0.12),
         "buy-color": theme.buy_color,
+        "sell-color": theme.sell_color,
         "categorical-0": theme.categorical[0],
         "categorical-1": theme.categorical[1],
         "categorical-2": theme.categorical[2],
@@ -195,12 +202,12 @@ def _theme_css_vars(theme: Theme) -> dict[str, str]:
         # Crosshair color at rest vs. while the mouse is held down.
         "spike-faint": _with_alpha(theme.ink_muted, 0.15),
         "spike-pressed": _with_alpha(theme.ink_muted, 0.7),
-        # Press-and-hold-on-a-Step-marker overlay lines: a vertical guide
-        # pinned to that step's exact bar (Step markers' own purple, so it
-        # visually ties back to the "i" glyph) and a horizontal "soft-red"
-        # line at that step's stop price (muted, not fully-saturated, since
-        # it's a passive reference line, not an alert).
-        "step-line-color": _with_alpha(theme.categorical[4], 0.55),
+        # Press-and-hold-on-a-Milestone-marker overlay lines: a vertical guide
+        # pinned to that milestone's exact bar (Milestone markers' own purple,
+        # so it visually ties back to the "i" glyph) and a horizontal
+        # "soft-red" line at that milestone's stop price (muted, not
+        # fully-saturated, since it's a passive reference line, not an alert).
+        "milestone-line-color": _with_alpha(theme.categorical[4], 0.55),
         "stop-line-color": _with_alpha(theme.status_critical, 0.55),
         # Same press-and-hold overlay, but for the entry (buy) price rather
         # than the stop -- a neutral ink color and a dotted (not dashed)
@@ -294,6 +301,7 @@ _METRICS_ROWS = [
     ("Total Return", "total_return", lambda v: f"{v:+.2%}"),
     ("CAGR", "cagr", lambda v: f"{v:+.2%}"),
     ("Sharpe Ratio", "sharpe", lambda v: f"{v:.2f}"),
+    ("Volatility (Annualized)", "volatility", lambda v: f"{v:.2%}"),
     ("Max Drawdown", "max_drawdown", lambda v: f"{v:.2%}"),
     ("Fees Paid", "total_fees_paid", lambda v: f"${v:,.2f}"),
 ]
@@ -318,6 +326,7 @@ _STATS_ROWS = [
     ("Avg R-Multiple", "average_r_multiple", lambda v: f"{v:.2f}R"),
     ("Avg Favorable Excursion (MFE)", "average_favorable_excursion_percent", lambda v: f"{v:+.2f}%"),
     ("Avg Adverse Excursion (MAE)", "average_adverse_excursion_percent", lambda v: f"{v:+.2f}%"),
+    ("Avg Trade Volatility", "average_trade_volatility_percent", lambda v: f"{v:.2f}%"),
     ("Best Trade", "best_trade", lambda v: _trade_summary(v)),
     ("Worst Trade", "worst_trade", lambda v: _trade_summary(v)),
 ]
@@ -842,7 +851,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border-radius: 4px;
     white-space: nowrap;
   }}
-  .qc-step-vline {{
+  .qc-milestone-vline {{
     position: fixed;
     z-index: 9998;
     pointer-events: none;
@@ -850,7 +859,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     width: 0;
     border-left-width: 1.5px;
     border-left-style: dashed;
-    border-left-color: var(--step-line-color);
+    border-left-color: var(--milestone-line-color);
   }}
   .qc-stopline {{
     position: fixed;
@@ -980,7 +989,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <div class="qc-crosshair-h" id="qc-crosshair-h"></div>
 <div class="qc-axis-badge" id="qc-axis-badge-x"></div>
 <div class="qc-axis-badge" id="qc-axis-badge-y"></div>
-<div class="qc-step-vline" id="qc-step-vline"></div>
+<div class="qc-milestone-vline" id="qc-milestone-vline"></div>
 <div class="qc-stopline" id="qc-stopline"></div>
 <div class="qc-axis-badge-stop" id="qc-axis-badge-stop"></div>
 <div class="qc-entryline" id="qc-entryline"></div>
@@ -1174,7 +1183,7 @@ _INTERACTION_SCRIPT = r"""
   var crosshairH = document.getElementById("qc-crosshair-h");
   var axisBadgeX = document.getElementById("qc-axis-badge-x");
   var axisBadgeY = document.getElementById("qc-axis-badge-y");
-  var stepVLine = document.getElementById("qc-step-vline");
+  var milestoneVLine = document.getElementById("qc-milestone-vline");
   var stopLine = document.getElementById("qc-stopline");
   var axisBadgeStop = document.getElementById("qc-axis-badge-stop");
   var entryLine = document.getElementById("qc-entryline");
@@ -1334,10 +1343,11 @@ _INTERACTION_SCRIPT = r"""
     // into its hovertext (see hover_exit) -- showing the separate "Unrealized P&L"
     // section too would just repeat the same two numbers right next to it.
     var sawSellMarker = false;
-    // Set when a "Step" or "Buy" marker (with a fixed stop-loss configured)
+    // Set when a "Milestone" or "Buy" marker (with a fixed stop-loss configured)
     // is in range -- drives the press-and-hold soft-red stop-price line +
-    // vertical guide (see render()). Same mechanism either way: a stepped
-    // trailing stop's current level, or a trade's fixed initial stop.
+    // vertical guide (see render()). Same mechanism either way: a
+    // milestone-based trailing stop's current level, or a trade's fixed
+    // initial stop.
     var stopInfo = null;
     gd.data.forEach(function (trace) {
       // Toggled off by the Line/Candles view switch (see viewToggle) --
@@ -1367,7 +1377,7 @@ _INTERACTION_SCRIPT = r"""
         var distDays = Math.abs(xsMs[idx] - targetMs) / 86400000;
         if (distDays > 2) return;
         if (typeof trace.name === "string" && trace.name.slice(0, 4) === "Sell") sawSellMarker = true;
-        if ((trace.name === "Step" || trace.name === "Buy") && trace.customdata) {
+        if ((trace.name === "Milestone" || trace.name === "Buy") && trace.customdata) {
           var stopLevel = decodeArray(trace.customdata)[idx];
           if (stopLevel !== null && stopLevel !== undefined && !isNaN(stopLevel)) {
             stopInfo = { dateMs: xsMs[idx], stopLevel: stopLevel };
@@ -1407,7 +1417,7 @@ _INTERACTION_SCRIPT = r"""
     // Same trade lookup serves two purposes: the existing Unrealized P&L
     // section (gated on !sawSellMarker, needs a valid current priceValue to
     // compute against) AND, independent of both those gates, stamping the
-    // entry price onto stopInfo (if a Step/Buy marker is in range) so
+    // entry price onto stopInfo (if a Milestone/Buy marker is in range) so
     // render() can draw the entry-price reference line alongside the stop
     // line -- a trade covering this bar always has a real entryPrice
     // whether or not there's also a valid current price to compare it to.
@@ -1484,7 +1494,7 @@ _INTERACTION_SCRIPT = r"""
     crosshairH.style.display = "none";
     axisBadgeX.style.display = "none";
     axisBadgeY.style.display = "none";
-    stepVLine.style.display = "none";
+    milestoneVLine.style.display = "none";
     stopLine.style.display = "none";
     axisBadgeStop.style.display = "none";
     entryLine.style.display = "none";
@@ -1525,7 +1535,7 @@ _INTERACTION_SCRIPT = r"""
       tooltip.style.display = "none";
       axisBadgeX.style.display = "none";
       axisBadgeY.style.display = "none";
-      stepVLine.style.display = "none";
+      milestoneVLine.style.display = "none";
       stopLine.style.display = "none";
       axisBadgeStop.style.display = "none";
       entryLine.style.display = "none";
@@ -1579,7 +1589,7 @@ _INTERACTION_SCRIPT = r"""
 
     if (!result.rows.length) {
       tooltip.style.display = "none";
-      stepVLine.style.display = "none";
+      milestoneVLine.style.display = "none";
       stopLine.style.display = "none";
       axisBadgeStop.style.display = "none";
       entryLine.style.display = "none";
@@ -1588,7 +1598,7 @@ _INTERACTION_SCRIPT = r"""
     }
     tooltip.innerHTML = buildRows(result);
 
-    // Press-and-hold on (or near) a "Step" marker OR a "Buy" marker whose
+    // Press-and-hold on (or near) a "Milestone" marker OR a "Buy" marker whose
     // trade has a fixed stop-loss: pin a vertical guide to that exact bar
     // and a horizontal soft-red line at the stop price, plus a red Y-axis
     // badge with the actual stop price (same treatment as the black
@@ -1600,10 +1610,10 @@ _INTERACTION_SCRIPT = r"""
       var fl = entry.gd._fullLayout;
       var xPx = fl.xaxis.d2p(new Date(result.stopInfo.dateMs));
       var yPx = fl.yaxis.d2p(result.stopInfo.stopLevel);
-      stepVLine.style.left = (rect.left + fl._size.l + xPx) + "px";
-      stepVLine.style.top = (rect.top + fl._size.t) + "px";
-      stepVLine.style.height = fl._size.h + "px";
-      stepVLine.style.display = "block";
+      milestoneVLine.style.left = (rect.left + fl._size.l + xPx) + "px";
+      milestoneVLine.style.top = (rect.top + fl._size.t) + "px";
+      milestoneVLine.style.height = fl._size.h + "px";
+      milestoneVLine.style.display = "block";
       stopLine.style.left = (rect.left + fl._size.l) + "px";
       stopLine.style.width = fl._size.w + "px";
       stopLine.style.top = (rect.top + fl._size.t + yPx) + "px";
@@ -1634,7 +1644,7 @@ _INTERACTION_SCRIPT = r"""
         axisBadgeEntry.style.display = "none";
       }
     } else {
-      stepVLine.style.display = "none";
+      milestoneVLine.style.display = "none";
       stopLine.style.display = "none";
       axisBadgeStop.style.display = "none";
       entryLine.style.display = "none";
@@ -2098,7 +2108,7 @@ _INTERACTION_SCRIPT = r"""
   // explanation carried in the pill's own `title` attribute, instead of
   // relying on a real dwell-timed :hover the rest of this report never
   // uses -- consistent with the "press to reveal info" convention already
-  // established for candles/markers/step info. Reuses the shared
+  // established for candles/markers/milestone info. Reuses the shared
   // #qc-tooltip element (it's just a plain fixed-position div, not
   // exclusively owned by the chart interaction code above).
   document.querySelectorAll(".header-config-pill--has-info").forEach(function (pill) {
@@ -2865,8 +2875,11 @@ def _trailing_stop_summary(trailing_stop: TrailingStop) -> str:
         return f"Percent {trailing_stop.percent:.1f}%"
     if isinstance(trailing_stop, ChandelierTrailingStop):
         return f"Chandelier {trailing_stop.period} / {trailing_stop.multiplier:.1f}×ATR"
-    if isinstance(trailing_stop, SteppedGainCaptureTrailingStop):
-        return f"Stepped-Gain {trailing_stop.price_rise_percent:.1f}% / {trailing_stop.stop_rise_percent:.1f}%"
+    if isinstance(trailing_stop, MilestoneGainCaptureTrailingStop):
+        return (
+            f"Milestone-Gain {trailing_stop.milestone_size_percent:.1f}% / "
+            f"{trailing_stop.stop_above_prev_milestone_percent:.1f}%"
+        )
     if isinstance(trailing_stop, GainCaptureTrailingStop):
         return f"Gain-Capture {trailing_stop.price_rise_percent:.1f}% / {trailing_stop.stop_rise_percent:.1f}%"
     return type(trailing_stop).__name__
@@ -2876,7 +2889,7 @@ def _trailing_stop_explanation(trailing_stop: TrailingStop) -> str:
     # Plain-English version of each class's own math, for the pill's native
     # title tooltip -- the two numbers alone (e.g. "10.0% / 0.5%") don't say
     # which is the milestone and which is the stop movement, or whether it's
-    # continuous or stepped.
+    # continuous or milestone-based.
     if isinstance(trailing_stop, PercentTrailingStop):
         return f"Stop trails {trailing_stop.percent:.1f}% below the highest price reached since entry."
     if isinstance(trailing_stop, ChandelierTrailingStop):
@@ -2884,16 +2897,16 @@ def _trailing_stop_explanation(trailing_stop: TrailingStop) -> str:
             f"Stop = the highest high over the last {trailing_stop.period} bars, minus "
             f"{trailing_stop.multiplier:.1f}× the Average True Range over that same window."
         )
-    if isinstance(trailing_stop, SteppedGainCaptureTrailingStop):
+    if isinstance(trailing_stop, MilestoneGainCaptureTrailingStop):
         return (
-            f"For every full {trailing_stop.price_rise_percent:.1f}% peak gain since entry, the stop jumps up "
-            f"{trailing_stop.stop_rise_percent:.1f}% above the PREVIOUS milestone's price -- a staircase, "
-            "flat between milestones, not a smooth ramp."
+            f"For every full {trailing_stop.milestone_size_percent:.1f}% peak gain since entry, the stop jumps "
+            f"up {trailing_stop.stop_above_prev_milestone_percent:.1f}% above the PREVIOUS milestone's price "
+            "-- a staircase, flat between milestones, not a smooth ramp."
         )
     if isinstance(trailing_stop, GainCaptureTrailingStop):
         return (
             f"For every {trailing_stop.price_rise_percent:.1f}% the price rises since entry, the stop "
-            f"continuously rises {trailing_stop.stop_rise_percent:.1f}% -- a smooth ratio, not stepped."
+            f"continuously rises {trailing_stop.stop_rise_percent:.1f}% -- a smooth ratio, not milestone-based."
         )
     return type(trailing_stop).__name__
 
@@ -2903,12 +2916,21 @@ def _reentry_policy_summary(reentry_policy: ReentryPolicy) -> str | None:
     # same reasoning as cli.py's filename tagging skipping it too.
     if isinstance(reentry_policy, AlwaysReentryPolicy):
         return None
-    if isinstance(reentry_policy, CooldownReentryPolicy):
-        return f"Cooldown {reentry_policy.cooldown_bars} bars"
-    if isinstance(reentry_policy, FreshConfirmationReentryPolicy):
-        return "Fresh-Confirm"
-    if isinstance(reentry_policy, StopRecoveryReentryPolicy):
-        return f"Recovery {reentry_policy.recovery_percent:.1f}%"
+    if isinstance(reentry_policy, StopLossCooldownReentryPolicy):
+        return f"Stop-Loss Cooldown {reentry_policy.cooldown_bars} bars"
+    if isinstance(reentry_policy, TrailingStopCooldownReentryPolicy):
+        return f"Trailing-Stop Cooldown {reentry_policy.cooldown_bars} bars"
+    if isinstance(reentry_policy, StopLossFreshConfirmationReentryPolicy):
+        return "Stop-Loss Fresh-Confirm"
+    if isinstance(reentry_policy, TrailingStopFreshConfirmationReentryPolicy):
+        return "Trailing-Stop Fresh-Confirm"
+    if isinstance(reentry_policy, StopLossRecoveryReentryPolicy):
+        return f"Stop-Loss Recovery {reentry_policy.reentry_buffer_percent:.1f}%"
+    if isinstance(reentry_policy, TrailingStopRecoveryReentryPolicy):
+        milestones_suffix = (
+            f" (milestone -{reentry_policy.milestones_back})" if reentry_policy.milestones_back else ""
+        )
+        return f"Trailing-Stop Recovery {reentry_policy.reentry_buffer_percent:.1f}%{milestones_suffix}"
     return type(reentry_policy).__name__
 
 
@@ -2917,14 +2939,28 @@ def _reentry_policy_explanation(reentry_policy: ReentryPolicy) -> str | None:
     # _config_pill_html) -- None (no pill title) for AlwaysReentryPolicy,
     # which never gets a pill at all, and Cooldown/Fresh-Confirm, whose
     # one-line summary is already fully self-explanatory.
-    if isinstance(reentry_policy, StopRecoveryReentryPolicy):
+    if isinstance(reentry_policy, StopLossRecoveryReentryPolicy):
         return (
-            f"Blocks re-entry until price closes at least {reentry_policy.recovery_percent:.1f}% above a "
-            "recovery baseline -- a real price recovery, not just time (Cooldown) or a fresh signal "
-            "(Fresh-Confirm). After a fixed stop-loss exit, that baseline is the original BUYING price "
-            "(the stop level itself is just a risk setting, not a price the market respects); after a "
-            "trailing-stop exit, it's the trailing stop's own level, which does reflect real recent price "
-            "structure."
+            f"Blocks re-entry after a FIXED stop-loss exit until price closes at least "
+            f"{reentry_policy.reentry_buffer_percent:.1f}% above the original BUYING price of the trade that "
+            "got stopped out (the stop level itself is just a risk setting, not a price the market respects, "
+            "so recovery is measured off entry price instead). A trailing-stop exit or a signal exit impose "
+            "no restriction under this policy."
+        )
+    if isinstance(reentry_policy, TrailingStopRecoveryReentryPolicy):
+        baseline_text = (
+            "the trailing stop's own level at the moment it fired (the last ratcheted milestone)"
+            if not reentry_policy.milestones_back
+            else f"the stop level from {reentry_policy.milestones_back} milestone(s) back from the peak "
+            "milestone reached -- a lower, easier-to-reclaim bar than the one that actually fired, saturating "
+            "at the earliest milestone the trade DID reach (or Price, for a continuous trailing-stop mode with "
+            "no milestones at all)"
+        )
+        return (
+            f"Blocks re-entry after a TrailingStop exit until price closes at least "
+            f"{reentry_policy.reentry_buffer_percent:.1f}% above {baseline_text} -- that level DOES reflect real "
+            "recent price structure, unlike a fixed stop-loss. A fixed stop-loss exit or a signal exit impose "
+            "no restriction under this policy."
         )
     return None
 
@@ -2966,20 +3002,21 @@ def _strategy_config_row_html(strategy: Strategy) -> str:
     if isinstance(strategy, SMAThresholdStrategy):
         pills.append(_config_pill_html("SMA", str(strategy.window)))
     if isinstance(strategy, IndicatorThresholdStrategy):
-        # One pill per side, each summarizing every condition on that side
-        # joined by its own AND/OR combine mode -- always reflects whatever
-        # buy_conditions/sell_conditions the config actually says, the same
-        # way the RSI reference lines do.
-        if strategy.buy_requirements:
+        # One pill per side, each summarizing every ACTIVE condition on that
+        # side joined by its own AND/OR combine mode -- always reflects
+        # whatever buy_conditions/sell_conditions the config actually says
+        # (minus anything disabled), the same way the RSI reference lines
+        # do. A disabled requirement is skipped entirely, not shown greyed
+        # out -- same "no pill for what's not there" philosophy as the
+        # module comment above.
+        active_buy = [r for r in strategy.buy_requirements if r.is_active]
+        if active_buy:
             joiner = " AND " if strategy.buy_combine == "all" else " OR "
-            pills.append(_config_pill_html(
-                "Buy", joiner.join(r.describe_config() for r in strategy.buy_requirements)
-            ))
-        if strategy.sell_requirements:
+            pills.append(_config_pill_html("Buy", joiner.join(r.describe_config() for r in active_buy)))
+        active_sell = [r for r in strategy.sell_requirements if r.is_active]
+        if active_sell:
             joiner = " AND " if strategy.sell_combine == "all" else " OR "
-            pills.append(_config_pill_html(
-                "Sell", joiner.join(r.describe_config() for r in strategy.sell_requirements)
-            ))
+            pills.append(_config_pill_html("Sell", joiner.join(r.describe_config() for r in active_sell)))
 
     # Entry Stop-Loss / Trailing / Re-entry are all risk-control pills that
     # only mean anything in relation to each other (Re-entry, in particular,
@@ -2989,14 +3026,24 @@ def _strategy_config_row_html(strategy: Strategy) -> str:
     # flat pill row as SMA (a plain strategy parameter, unrelated to risk
     # control).
     stop_pills = []
-    if strategy.entry_stop_loss_percent is not None:
-        # "Entry" (not "Initial"/"Stop-Loss") -- one consistent label
-        # regardless of whether a trailing stop is also configured, since
-        # it's always the same thing either way: a fixed stop set once, at
-        # the buy, that never itself moves (unlike "Trailing" next to it).
-        # Negated -- stored as a positive magnitude, but the stop itself
-        # sits BELOW entry (see hover_entry's identical treatment).
-        stop_pills.append(_config_pill_html("Entry Stop-Loss", f"{-strategy.entry_stop_loss_percent:.1f}%"))
+    if strategy.entry_stop is not None:
+        # "Entry" (not "Initial") -- one consistent label regardless of
+        # whether a trailing stop is also configured, since it's always the
+        # same thing either way: a fixed stop set once, at the buy
+        # (possibly later raised by early_profit_guard), unlike "Trailing"
+        # next to it which continuously ratchets. Not called "Entry
+        # Stop-Loss" -- once early_profit_guard raises it above entry,
+        # hitting it locks in a gain, not a loss (see EntryStop's own
+        # docstring). percent is already signed (negative), so no negation
+        # needed here, unlike hover_entry's positive-magnitude
+        # initial_risk_percent below.
+        guard = strategy.entry_stop.early_profit_guard
+        guard_suffix = (
+            f" (guard: +{guard.stop_above_entry_percent:.1f}% once +{guard.min_gain_percent:.1f}%)"
+            if guard is not None
+            else ""
+        )
+        stop_pills.append(_config_pill_html("Entry Stop", f"{strategy.entry_stop.percent:.1f}%{guard_suffix}"))
     if strategy.trailing_stop is not None:
         stop_pills.append(_config_pill_html(
             "Trailing",
@@ -3060,15 +3107,26 @@ def _header_card_html(r: BacktestResult) -> str:
     sharpe_text = "N/A" if math.isnan(metrics.sharpe) else f"{metrics.sharpe:.2f}"
     pills = "".join(_symbol_pill_html(s) for s in r.symbols)
 
-    # benchmarks[0] is always the same-universe Buy & Hold -- BacktestEngine.run()
-    # unconditionally inserts it first (see engine.py), so it's the one
-    # comparison every report can show regardless of which external
-    # market-index benchmarks were also requested.
-    bench = r.benchmarks[0]
-    beat_benchmark = metrics.total_return >= bench.metrics.total_return
-    vs_arrow = "▲" if beat_benchmark else "▼"
-    vs_color = "var(--status-good)" if beat_benchmark else "var(--status-serious)"
-    vs_wash = "var(--status-good-wash)" if beat_benchmark else "var(--status-serious-wash)"
+    # The same-universe Buy & Hold is opt-in now (BUY_AND_HOLD_BENCHMARK),
+    # not unconditional -- found by MEANING (Benchmark.is_same_universe),
+    # not by assuming it sits at benchmarks[0], since it might not be
+    # present at all, and even when it is, list order isn't guaranteed.
+    same_universe_bench = next((b for b in r.benchmarks if b.is_same_universe), None)
+    if same_universe_bench is not None:
+        beat_benchmark = metrics.total_return >= same_universe_bench.metrics.total_return
+        vs_arrow = "▲" if beat_benchmark else "▼"
+        vs_color = "var(--status-good)" if beat_benchmark else "var(--status-serious)"
+        vs_wash = "var(--status-good-wash)" if beat_benchmark else "var(--status-serious-wash)"
+        # Same "no pill/chip for what's not configured" convention as every
+        # other optional header element (see e.g. the Entry Stop pill) --
+        # no chip at all, not an empty/greyed placeholder, when Buy & Hold
+        # wasn't requested as a benchmark for this run.
+        vs_chip_html = (
+            f'<span class="header-vs-chip" style="color:{vs_color};background:{vs_wash}">'
+            f"{vs_arrow} vs Buy &amp; Hold {same_universe_bench.metrics.total_return:+.1%}</span>"
+        )
+    else:
+        vs_chip_html = ""
 
     return (
         '<div class="header-wrap">'
@@ -3095,8 +3153,7 @@ def _header_card_html(r: BacktestResult) -> str:
         "</div>"
         f'<div class="header-perf-secondary"><b>{cagr_text}</b> CAGR '
         f'&nbsp;·&nbsp; Sharpe <b>{sharpe_text}</b></div>'
-        f'<span class="header-vs-chip" style="color:{vs_color};background:{vs_wash}">'
-        f"{vs_arrow} vs Buy &amp; Hold {bench.metrics.total_return:+.1%}</span>"
+        f"{vs_chip_html}"
         "</div>"
         "</div>"
         f'<div class="header-generated-tag">Generated {r.generated_at:%b %d, %Y %H:%M}</div>'
@@ -3172,10 +3229,10 @@ def _trade_summary(t: Trade | None) -> str:
     return f"{t.symbol} {t.return_percent:+.1f}% (${t.pnl:,.0f}), {t.entry_date:%Y-%m-%d}→{exit_label}"
 
 
-def _stop_loss_price(t: Trade) -> float:
-    # t.initial_risk_percent is a snapshot of strategy.entry_stop_loss_percent at
-    # entry time (see walk.py) -- the fixed stop stays pinned to this price
-    # for the trade's whole life, unlike a trailing stop.
+def _entry_stop_price(t: Trade) -> float:
+    # t.initial_risk_percent is a snapshot of abs(strategy.entry_stop.percent)
+    # at entry time (see walk.py) -- the ORIGINAL fixed floor, before any
+    # early_profit_guard might later raise it above entry.
     return t.entry_price * (1 - t.initial_risk_percent / 100)
 
 
@@ -3206,12 +3263,15 @@ def _add_trade_markers(
         lines = [reason, f"{t.shares:,.2f} shares @ ${t.entry_price:.2f}"]
         if t.initial_risk_percent is not None:
             # initial_risk_percent is stored as a positive magnitude (the
-            # config value, e.g. 3.4) -- negated here since the stop itself
-            # sits BELOW entry, an actual -3.4% move, not a +3.4% one. Same
-            # "Entry Stop-Loss" label as the header pill, always, regardless
-            # of whether a trailing stop is also configured (see that pill's
-            # own comment for why one consistent term beats a conditional one).
-            lines.append(f"Entry Stop-Loss {-t.initial_risk_percent:.1f}% = ${_stop_loss_price(t):.2f}")
+            # ORIGINAL floor's distance from entry, e.g. 3.4) -- negated here
+            # since the stop itself sits BELOW entry at this point (entry
+            # time, before any early_profit_guard could have raised it), an
+            # actual -3.4% move, not a +3.4% one. Same "Entry Stop" label as
+            # the header pill (not "...Stop-Loss" -- see EntryStop's own
+            # docstring), always, regardless of whether a trailing stop is
+            # also configured (see that pill's own comment for why one
+            # consistent term beats a conditional one).
+            lines.append(f"Entry Stop {-t.initial_risk_percent:.1f}% = ${_entry_stop_price(t):.2f}")
         return header + "<br>".join(lines)
 
     def hover_exit(t: Trade) -> str:
@@ -3241,11 +3301,12 @@ def _add_trade_markers(
             marker=dict(symbol="arrow-up", color=theme.buy_color, size=11, line=marker_line),
             hovertext=[hover_entry(t) for t in buys], hoverinfo="none",
             # Read by _INTERACTION_SCRIPT to draw the same press-and-hold
-            # stop-price line/axis-badge already used for stepped trailing
-            # stops (see "Step" trace below) -- NaN (not None; customdata is
-            # a numeric array) for any trade with no fixed stop configured,
-            # so pressing on that Buy marker simply shows no stop line.
-            customdata=[_stop_loss_price(t) if t.initial_risk_percent is not None else float("nan") for t in buys],
+            # stop-price line/axis-badge already used for milestone-based
+            # trailing stops (see "Milestone" trace below) -- NaN (not None;
+            # customdata is a numeric array) for any trade with no fixed stop
+            # configured, so pressing on that Buy marker simply shows no
+            # stop line.
+            customdata=[_entry_stop_price(t) if t.initial_risk_percent is not None else float("nan") for t in buys],
         ))
         legend_items.append(("Buy", theme.buy_color, "arrow-up"))
     if signal_exits:
@@ -3253,10 +3314,10 @@ def _add_trade_markers(
             x=[t.exit_date for t in signal_exits],
             y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in signal_exits],
             mode="markers", name="Sell",
-            marker=dict(symbol="arrow-down", color=theme.status_serious, size=11, line=marker_line),
+            marker=dict(symbol="arrow-down", color=theme.sell_color, size=11, line=marker_line),
             hovertext=[hover_exit(t) for t in signal_exits], hoverinfo="none",
         ))
-        legend_items.append(("Sell", theme.status_serious, "arrow-down"))
+        legend_items.append(("Sell", theme.sell_color, "arrow-down"))
     if stop_loss_exits:
         fig.add_trace(go.Scatter(
             x=[t.exit_date for t in stop_loss_exits],
@@ -3276,16 +3337,16 @@ def _add_trade_markers(
         ))
         legend_items.append(("Sell (trailing stop)", theme.categorical[4], "diamond"))
 
-    # One row per (trade, milestone) -- a stepped trailing stop (see
-    # TrailingStop.current_step) can log several of these across a single
-    # trade's life, independent of whether/when the stop eventually fires,
-    # so this doesn't just reuse trailing_stop_exits above.
-    step_events = [(date, step, stop) for t in trades for (date, step, stop) in t.step_events]
-    if step_events:
+    # One row per (trade, milestone) -- a milestone-based trailing stop (see
+    # TrailingStop.current_milestone) can log several of these across a
+    # single trade's life, independent of whether/when the stop eventually
+    # fires, so this doesn't just reuse trailing_stop_exits above.
+    milestone_events = [(date, milestone, stop) for t in trades for (date, milestone, stop) in t.milestone_events]
+    if milestone_events:
         fig.add_trace(go.Scatter(
-            x=[e[0] for e in step_events],
-            y=[ohlc.loc[e[0], "high"] * (1 + MARKER_PAD_PERCENT) for e in step_events],
-            mode="markers+text", name="Step",
+            x=[e[0] for e in milestone_events],
+            y=[ohlc.loc[e[0], "high"] * (1 + MARKER_PAD_PERCENT) for e in milestone_events],
+            mode="markers+text", name="Milestone",
             # The marker itself is fully transparent -- kept only so
             # _INTERACTION_SCRIPT's marker-trace detection (checks for
             # "markers" in trace.mode) and its marker.symbol lookup still
@@ -3293,16 +3354,19 @@ def _add_trade_markers(
             # "i" text below, which reads much cleaner on the chart than a
             # solid filled circle.
             marker=dict(symbol="circle", size=13, opacity=0),
-            text=["<b>i</b>" for _ in step_events],
+            text=["<b>i</b>" for _ in milestone_events],
             textposition="middle center",
             textfont=dict(color=theme.categorical[4], size=13, family=FONT_FAMILY),
-            hovertext=[f"Step {step} reached -- stop raised to ${stop:.2f}" for _, step, stop in step_events],
+            hovertext=[
+                f"Milestone {milestone} reached -- stop raised to ${stop:.2f}"
+                for _, milestone, stop in milestone_events
+            ],
             hoverinfo="none",
             # Read directly by _INTERACTION_SCRIPT (not regex-parsed out of
             # hovertext) to draw the press-and-hold soft-red stop-price line.
-            customdata=[stop for _, _, stop in step_events],
+            customdata=[stop for _, _, stop in milestone_events],
         ))
-        legend_items.append(("Step", theme.categorical[4], "circle"))
+        legend_items.append(("Milestone", theme.categorical[4], "circle"))
     return legend_items
 
 

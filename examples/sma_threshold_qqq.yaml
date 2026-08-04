@@ -13,7 +13,6 @@ strategy:
     buy_threshold_percent: 0.8
     sell_threshold_percent: 2.0
     positive_slope_window: 3
-    entry_stop_loss_percent: 3.4
 
 backtest:
   symbols: [QQQ]
@@ -24,3 +23,7 @@ backtest:
 
 commission:
   preset: zero
+
+stop:
+  entry:
+    percent: -3.4   # signed -- 3.4% below entry
