@@ -1,0 +1,65 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar.
+
+      # "Many leveraged funds look very hot" -- average RSI(10) across the
+      # same leveraged basket the cold state below buys back into.
+      - name: hot
+        when:
+          symbols: [TECL, SOXL, SPXL, LABU]
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: above
+              value: 80
+        candidates: [UVXY]
+
+      # "Leveraged funds look very cold" -- buy the one bouncing hardest.
+      - name: cold
+        when:
+          symbols: [TECL, SOXL, SPXL, LABU]
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: below
+              value: 30
+        candidates: [TECL, SOXL, SPXL, LABU]
+        select: {direction: strongest, count: 1, window: 10}
+
+      # Nothing extreme -- compare Tech (QQQ) vs managed futures (KMLM).
+      - name: tech-strong
+        when:
+          compare: {a: [QQQ], b: [KMLM], window: 10}
+        candidates: [TECL, SOXL, SVIX]
+        select: {direction: weakest, count: 2, window: 10}
+
+      # Fallback (no `when`): KMLM stronger than Tech.
+      - name: futures-strong
+        candidates: [SQQQ, TLT]
+        select: {direction: strongest, count: 1, window: 10}
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [TECL, SOXL, SPXL, LABU, UVXY, QQQ, KMLM, SVIX, SQQQ, TLT]
+  start: 2013-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - SPY:buy-and-hold
+    - buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    A 4-state regime rotation: buys UVXY when leveraged funds look
+    overheated (avg RSI > 80), buys the strongest bouncing leveraged fund
+    when they're oversold (avg RSI < 30), and otherwise compares Tech (QQQ)
+    against managed futures (KMLM) -- holding the two weakest of
+    TECL/SOXL/SVIX when Tech leads, or the stronger of SQQQ/TLT when
+    managed futures leads.

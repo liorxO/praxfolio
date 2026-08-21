@@ -536,6 +536,7 @@ def backtest(
         commission_description = cfg.commission_description
         resolved_include_regulatory_fees = cfg.include_regulatory_fees
         resolved_cash_yield_percent = cfg.cash_yield_percent
+        resolved_description = cfg.description
         # trailing_stop/reentry_policy still aren't plumbed into config mode
         # (no [trailing_stop]/[reentry_policy] table read anywhere above) --
         # flag-mode only for those two, for now.
@@ -627,6 +628,9 @@ def backtest(
         resolved_include_regulatory_fees = not no_regulatory_fees
         resolved_cash_yield_percent = cash_yield_percent
         benchmark_symbols = [] if no_benchmark else benchmark
+        # No CLI flag for a report description in flag mode -- --config is
+        # the only way to set one today (see BacktestConfig.description).
+        resolved_description = None
 
     resolved_end = resolved_end or datetime.now()
     source = YahooDataSource()
@@ -729,7 +733,7 @@ def backtest(
     if resolved_cash_yield_percent is not None:
         filename += f"-cashYield{_fmt(resolved_cash_yield_percent)}"
     path = out / f"{filename}.html"
-    EquityChart(result, symbol_info=symbol_info).to_html(path, open_browser=not no_open)
+    EquityChart(result, symbol_info=symbol_info, description=resolved_description).to_html(path, open_browser=not no_open)
     typer.secho(f"Chart written to {path}", fg=typer.colors.GREEN)
 
 

@@ -1,0 +1,41 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar. Both states
+      # gate off SPY's own SMA(200) -- percent distance below 0 means price
+      # is under its 200-day average, above 0 means over it.
+      - name: risk-off
+        when:
+          symbol: SPY
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: below
+              value: 0
+        candidates: [AGG]
+
+      - name: risk-on
+        when:
+          symbol: SPY
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: above
+              value: 0
+        candidates: [SPY]
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [SPY, AGG]
+  start: 2015-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - SPY:buy-and-hold
+    - buy-and-hold
+
+commission:
+  preset: zero

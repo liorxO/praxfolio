@@ -37,6 +37,7 @@ class BacktestConfig:
     commission: CommissionSchedule
     commission_description: str
     include_regulatory_fees: bool
+    description: str | None
 
 
 def load_config(path: Path) -> BacktestConfig:
@@ -161,4 +162,11 @@ def load_config(path: Path) -> BacktestConfig:
         commission=commission,
         commission_description=commission_name,
         include_regulatory_fees=comm.get("include_regulatory_fees", True),
+        # [report] is siblings-of-[commission] report-only metadata -- never
+        # read by the strategy/engine, just carried through to the HTML
+        # report's own Description card (see cli.py/EquityChart). Omitting
+        # it entirely (or leaving description unset) renders no such card at
+        # all, same "absent means don't show it" convention as every other
+        # optional report element.
+        description=data.get("report", {}).get("description"),
     )

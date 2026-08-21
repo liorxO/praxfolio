@@ -170,3 +170,12 @@ class Benchmark:
     # sits at benchmarks[0]. It might not be present at all now that it's
     # opt-in rather than automatic, and even when present, list order is
     # never guaranteed to put it first.
+
+    mode: str = "buy-and-hold"
+    # Mirrors the BenchmarkSpec.mode this Benchmark was built from --
+    # "buy-and-hold" or "strategy" (see BenchmarkSpec's own docstring).
+    # Lets a caller (see equity.py's header card) pick specifically a
+    # PASSIVE comparison (mode="buy-and-hold") when choosing which
+    # benchmark to headline, without parsing that back out of `label`'s
+    # own free-text "<symbols>: Buy & Hold"/"<symbols>: <strategy name>"
+    # suffix.

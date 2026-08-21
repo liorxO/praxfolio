@@ -1,0 +1,63 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar.
+
+      # "TQQQ/SPXL look very hot" -- average RSI(10) across the basket.
+      - name: hot
+        when:
+          symbols: [TQQQ, SPXL]
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: above
+              value: 80
+        candidates: [UVXY]
+
+      # "TQQQ/SPXL look very cold" -- buy the one bouncing hardest.
+      - name: cold
+        when:
+          symbols: [TQQQ, SPXL]
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: below
+              value: 30
+        candidates: [TQQQ, SPXL]
+        select: {direction: strongest, count: 1, window: 10}
+
+      # Nothing extreme -- compare Tech (QQQ) vs managed futures (KMLM).
+      - name: tech-strong
+        when:
+          compare: {a: [QQQ], b: [KMLM], window: 10}
+        candidates: [TQQQ, SOXL]
+        select: {direction: weakest, count: 2, window: 10}
+
+      # Fallback (no `when`): KMLM stronger than Tech.
+      - name: futures-strong
+        candidates: [TLT]
+        select: {direction: strongest, count: 1, window: 10}
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [TQQQ, SPXL, UVXY, QQQ, KMLM, SOXL, TLT]
+  start: 2016-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - SPY:buy-and-hold
+    - buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    A 4-state tactical allocation: buys UVXY when TQQQ/SPXL look
+    overheated (avg RSI > 80), buys the strongest bouncing of TQQQ/SPXL
+    when they're oversold (avg RSI < 30), and otherwise compares Tech
+    (QQQ) against managed futures (KMLM) -- holding TQQQ/SOXL when Tech
+    leads, or TLT when managed futures leads.

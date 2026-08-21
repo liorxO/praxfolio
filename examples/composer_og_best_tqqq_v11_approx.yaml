@@ -1,0 +1,104 @@
+# Best-effort APPROXIMATION of a public Composer.trade strategy:
+#   "$ OG BEST TQQQ v1.1 + VIXn' + BrianE's 4TLT l 3+1 group"
+#   https://www.composer.trade/trading-strategies/-og-best-tqqq-v11-vixn-brianes-4tlt-l-31-group-ALPxLkH9lYIn53Ssygp7
+#
+# NOT a verified replica -- Composer only exposes the exact decision tree
+# (indicator periods, thresholds, nesting order, weighting) inside their
+# authenticated app, which wasn't reachable here. This reconstructs the
+# strategy from Composer's own public AI-generated summary plus the
+# well-known "TQQQ FTLT" (For The Long Term) archetype this remix is named
+# after -- RSI(10) on TQQQ itself and SPY's 200-day SMA as the bull/bear
+# regime line, both matching this project's own sibling examples' conventions.
+#
+# Known gaps vs. the real symphony:
+#   - SVXY is mentioned as monitoring "volatility regime" in the public
+#     summary but with no stated allocation role -- omitted rather than
+#     guessed at.
+#   - "VIXn'" and "BrianE's 4TLT" are this remix's own custom additions on
+#     top of the base template -- their exact mechanics aren't public, so
+#     they aren't represented here at all.
+#   - This engine's `when` clause is single-indicator only (no AND across
+#     different symbols), so "bull regime AND RSI extreme" can't be
+#     expressed directly -- approximated via ordered fallthrough instead
+#     (see state comments below).
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar.
+
+      # "Big dips (RSI<~30): buy 3x bulls" -- buy whichever of the 4
+      # leveraged bull ETFs is bouncing hardest.
+      - name: oversold-dip-buy
+        when:
+          symbol: TQQQ
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: below
+              value: 30
+        candidates: [TQQQ, TECL, SOXL, SPXL]
+        select: {direction: strongest, count: 1, window: 10}
+
+      # "Overheated (RSI>~80): hedge with UVXY".
+      - name: overbought-hedge
+        when:
+          symbol: TQQQ
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: above
+              value: 80
+        candidates: [UVXY]
+
+      # Neither extreme, and SPY is above its own 200-day SMA (bull regime,
+      # per the summary's "SPY's 200-day line guides offense/defense") --
+      # hold TQQQ outright. Not explicit in the public summary (which only
+      # describes the edge cases) -- filled in as the archetype's standard
+      # base case.
+      - name: bull-regime-hold
+        when:
+          symbol: SPY
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: above
+              value: 0
+        candidates: [TQQQ]
+
+      # Fallback (no `when`): neither RSI extreme fired AND SPY is below
+      # its 200-day SMA (bear regime) -- "park in bonds OR flip to 3x
+      # bears". Can't express that OR directly (no second gate available
+      # here), so approximated by letting momentum pick among both pools
+      # at once: whichever of the bond ETFs or inverse ETFs has the
+      # strongest trailing 10-bar return wins -- bonds when rates are
+      # rallying, inverse ETFs when the selloff itself is sharpest.
+      - name: bear-regime-defensive
+        candidates: [BSV, BIL, TLT, IEF, SHY, SQQQ, SOXS]
+        select: {direction: strongest, count: 1, window: 3}
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [TQQQ, TECL, SOXL, SPXL, UVXY, SPY, BSV, BIL, TLT, IEF, SHY, SQQQ, SOXS]
+  start: 2013-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - SPY:buy-and-hold
+    # - buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    APPROXIMATION (not verified against the real symphony) of Composer's
+    "OG BEST TQQQ v1.1 + VIXn' + BrianE's 4TLT" strategy: buys the
+    strongest-bouncing 3x bull ETF (TQQQ/TECL/SOXL/SPXL) when TQQQ's own
+    RSI(10) is oversold, hedges with UVXY when it's overbought, holds TQQQ
+    outright in a confirmed bull regime (SPY above its 200-day SMA), and
+    otherwise rotates into whichever bond or inverse ETF has the strongest
+    trailing momentum. See the file header for what's known vs. inferred
+    vs. omitted from the real strategy.

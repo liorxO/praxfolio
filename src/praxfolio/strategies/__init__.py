@@ -5,6 +5,7 @@ from .conditions import AndGroup, Condition, IndicatorRequirement, OrGroup
 from .indicator_threshold import IndicatorThresholdStrategy
 from .registry import STRATEGIES, resolve_strategy
 from .sma_threshold import SMAThresholdStrategy
+from .tactical_allocation import TacticalAllocationStrategy
 
 __all__ = [
     "Strategy",
@@ -12,6 +13,7 @@ __all__ = [
     "SMAThresholdStrategy",
     "ComposerHolyGrailStrategy",
     "IndicatorThresholdStrategy",
+    "TacticalAllocationStrategy",
     "Condition",
     "IndicatorRequirement",
     "OrGroup",

@@ -284,4 +284,5 @@ class BacktestEngine:
             trade_statistics=compute_trade_statistics(trades),
             trades=trades,
             is_same_universe=is_same_universe,
+            mode=mode,
         )

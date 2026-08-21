@@ -34,7 +34,7 @@ from praxfolio.backtest import (
     TrailingStopRecoveryReentryPolicy,
 )
 from praxfolio.models import SymbolInfo
-from praxfolio.strategies import IndicatorThresholdStrategy, SMAThresholdStrategy, Strategy
+from praxfolio.strategies import IndicatorThresholdStrategy, SMAThresholdStrategy, Strategy, TacticalAllocationStrategy
 
 # Embedded (not linked) so the generated report stays a single self-contained
 # file, same reasoning as inlining Plotly's own JS via pyo.get_plotlyjs().
@@ -52,7 +52,6 @@ GRIDLINE = "#e5e5e6"
 AXIS_LINE = "#c7c7c9"
 BORDER = "rgba(11,11,11,0.10)"
 TABLE_OUTER_BORDER = "rgba(11,11,11,0.30)"
-TABLE_HEADER_FILL = "rgba(11,11,11,0.035)"
 # Just an initial guess for the table figure's height, assuming uniform 28px
 # rows -- _INTERACTION_SCRIPT's fitTableHeight() measures the real rendered
 # content afterward and corrects for any row tall enough to have wrapped
@@ -97,7 +96,6 @@ class Theme:
     gridline: str
     axis_line: str
     border: str
-    table_header_fill: str
     categorical: list[str]
     status_good: str
     status_serious: str
@@ -116,7 +114,7 @@ LIGHT_THEME = Theme(
     page_bg="#f6f6f7", surface=SURFACE, header_bg="#eeeeef",
     shadow="0 1px 3px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.04)",
     ink_primary=INK_PRIMARY, ink_secondary=INK_SECONDARY, ink_muted=INK_MUTED,
-    gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER, table_header_fill=TABLE_HEADER_FILL,
+    gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER,
     categorical=CATEGORICAL, status_good=STATUS_GOOD, status_serious=STATUS_SERIOUS,
     status_critical=STATUS_CRITICAL, buy_color=BUY_COLOR, sell_color=SELL_COLOR,
 )
@@ -132,7 +130,6 @@ DARK_THEME = Theme(
     gridline="#2c2d30",
     axis_line="#4a4b4e",
     border="rgba(255,255,255,0.12)",
-    table_header_fill="rgba(255,255,255,0.05)",
     categorical=["#5b9bea", "#3ecf9a", "#f0b429", "#3ecf3e", "#8a7ae0", "#f16d6d", "#f5a0c0", "#f4936a"],
     status_good="#2fd12f",
     status_serious="#f2a181",
@@ -241,13 +238,14 @@ def _theme_css_block() -> str:
     )
 
 
-_MARKER_GLYPHS = {"arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle": "<b>i</b>"}
+_MARKER_GLYPHS = {"arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle-open": "<b>i</b>"}
 
 # No modebar / no drag-zoom / no scroll-zoom -- revisit later per request.
 _CHART_CONFIG = {"displayModeBar": False, "scrollZoom": False, "doubleClick": False, "responsive": True}
 
-# Price-chart-only zoom controls (see dragmode="pan" in _price_figure and the
-# zoomAction wiring in _INTERACTION_SCRIPT).
+# Zoom controls (Price and Equity charts -- see dragmode="pan" in
+# _price_figure/_equity_figure and the zoomAction wiring in
+# _INTERACTION_SCRIPT; Drawdown stays press-and-hold + fixed-range).
 _ZOOM_CONTROLS_HTML = (
     '<div class="qc-zoom-controls">'
     '<span class="qc-zoom-btn" data-zoom-action="in" title="Zoom in">+</span>'
@@ -263,6 +261,48 @@ _VIEW_TOGGLE_HTML = (
     '<span class="qc-view-btn qc-view-btn--active" data-view="line">Line</span>'
     '<span class="qc-view-btn" data-view="candles">Candles</span>'
     "</div>"
+)
+
+# Equity-chart-only Line/Candles toggle (see the strategy line + monthly
+# candlestick trace pair in _equity_figure/_add_equity_candles and the
+# equityViewToggle wiring in _INTERACTION_SCRIPT) -- same visibility-flip
+# mechanism and pill-toggle look (and "Line"/"Candles" labels) as
+# _VIEW_TOGGLE_HTML's own Price-chart switch, shares its "qc-view-toggle"
+# wrapper class for that CSS -- including the collapsed-card hide rule --
+# for free, but its own "qc-equity-view-btn" button class so its click
+# handler's selector never also matches (and redundantly no-ops against) a
+# Price chart's Line/Candles buttons.
+_EQUITY_VIEW_TOGGLE_HTML = (
+    '<div class="qc-view-toggle qc-equity-view-toggle">'
+    '<span class="qc-equity-view-btn qc-equity-view-btn--active" data-view="line">Lines</span>'
+    '<span class="qc-equity-view-btn" data-view="candles">Candles</span>'
+    "</div>"
+)
+
+# Only shown once Candles is the active view (hidden via inline style,
+# flipped by the Lines/Candles toggle's own click handler in
+# _INTERACTION_SCRIPT) -- picks which of the four hidden candlestick
+# traces _add_equity_candles built is the visible one. Month starts
+# active, matching the period _add_equity_candles' first-visible default
+# would otherwise leave ambiguous.
+_EQUITY_PERIOD_TOGGLE_HTML = (
+    '<div class="qc-view-toggle qc-equity-period-toggle" style="display:none;">'
+    '<span class="qc-equity-period-btn" data-period="D">Day</span>'
+    '<span class="qc-equity-period-btn" data-period="W">Week</span>'
+    '<span class="qc-equity-period-btn qc-equity-period-btn--active" data-period="M">Month</span>'
+    '<span class="qc-equity-period-btn" data-period="Y">Year</span>'
+    "</div>"
+)
+
+# Orders-card-only "Reason" column toggle -- off by default (see .qc-orders-reason
+# CSS and the checkbox wiring in _INTERACTION_SCRIPT), since the reason text can run
+# long and most of the time the Type/Price/Quantity/Tag/P&L columns are all a glance
+# at the blotter needs; opt in when you actually want to see WHY each fill happened.
+_ORDERS_REASON_TOGGLE_HTML = (
+    '<label class="qc-orders-reason-toggle">'
+    '<input type="checkbox" class="qc-orders-reason-checkbox">'
+    "<span>Show reason</span>"
+    "</label>"
 )
 
 # Rotates 180deg when its ancestor .qc-section has .qc-section--collapsed
@@ -419,6 +459,81 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   .card-title-name {{ font-weight: 500; font-size: 15px; color: var(--ink-secondary); margin-left: 8px; }}
   .card-title-exchange {{ font-weight: 500; font-size: 13px; color: var(--ink-muted); margin-left: 8px; }}
   .qc-price-identity {{ margin-bottom: 10px; }}
+  .qc-description-text {{
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--ink-secondary);
+  }}
+  .qc-allocation-pipeline {{
+    margin-bottom: 4px;
+  }}
+  .qc-allocation-caption {{
+    font-size: 12px;
+    font-style: italic;
+    color: var(--ink-muted);
+    margin-top: 12px;
+    line-height: 1.5;
+  }}
+  .qc-allocation-table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }}
+  .qc-allocation-table th {{
+    text-align: left;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    padding: 0 10px 8px 0;
+    border-bottom: 1px solid var(--wash-4);
+  }}
+  .qc-allocation-table td {{
+    padding: 9px 10px 9px 0;
+    border-bottom: 1px solid var(--wash-1);
+    color: var(--ink-secondary);
+    vertical-align: top;
+    line-height: 1.5;
+  }}
+  .qc-allocation-table tr:last-child td {{
+    border-bottom: none;
+  }}
+  .qc-allocation-num {{
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    width: 18px;
+  }}
+  .qc-allocation-name {{
+    color: var(--ink-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    text-transform: capitalize;
+  }}
+  .qc-allocation-pick {{
+    color: var(--ink-primary);
+  }}
+  .qc-allocation-arrow {{
+    color: var(--ink-muted);
+    margin-right: 4px;
+  }}
+  .qc-allocation-symbol {{
+    font-weight: 600;
+    color: var(--ink-primary);
+    font-variant-numeric: tabular-nums;
+  }}
+  .qc-allocation-indicator {{
+    color: var(--categorical-0);
+    font-weight: 600;
+  }}
+  .qc-allocation-default-badge {{
+    color: var(--status-good);
+    font-weight: 700;
+    font-size: 10.5px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }}
   .qc-card-header {{
     display: flex;
     align-items: center;
@@ -465,9 +580,16 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     padding-top: 8px;
     padding-bottom: 8px;
   }}
+  /* One bordered, rounded pill around the whole group (same treatment as
+     .qc-view-toggle right next to it), not three separately-bordered
+     buttons floating with a gap between them. */
   .qc-zoom-controls {{
     display: flex;
-    gap: 6px;
+    gap: 2px;
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
+    border-radius: 999px;
+    padding: 2px;
   }}
   .qc-zoom-btn {{
     display: inline-flex;
@@ -476,8 +598,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     min-width: 28px;
     height: 28px;
     padding: 0 10px;
-    background: var(--wash-1);
-    border: 1px solid var(--wash-2);
     border-radius: 999px;
     font-size: 13px;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -495,7 +615,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border-radius: 999px;
     padding: 2px;
   }}
-  .qc-view-btn {{
+  .qc-view-btn, .qc-equity-view-btn, .qc-equity-period-btn {{
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -516,11 +636,12 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
      and zoom state is untouched by this (still applies once re-expanded),
      only their visibility changes. */
   .qc-section--collapsed .qc-zoom-controls,
-  .qc-section--collapsed .qc-view-toggle {{
+  .qc-section--collapsed .qc-view-toggle,
+  .qc-section--collapsed .qc-orders-reason-toggle {{
     display: none;
   }}
-  .qc-view-btn:hover {{ color: var(--ink-secondary); }}
-  .qc-view-btn--active {{
+  .qc-view-btn:hover, .qc-equity-view-btn:hover, .qc-equity-period-btn:hover {{ color: var(--ink-secondary); }}
+  .qc-view-btn--active, .qc-equity-view-btn--active, .qc-equity-period-btn--active {{
     background: var(--surface);
     color: var(--ink-primary);
     box-shadow: 0 1px 2px var(--wash-4);
@@ -724,6 +845,21 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     text-align: left;
   }}
   .qc-orders-table td.qc-orders-symbol {{ font-weight: 600; }}
+  /* Hidden by default (see _ORDERS_REASON_TOGGLE_HTML's own comment) --
+     .qc-orders-wrap--show-reason is added by the checkbox's change handler
+     in _INTERACTION_SCRIPT, not present at initial render. */
+  .qc-orders-table .qc-orders-reason {{ display: none; white-space: normal; text-align: left; }}
+  .qc-orders-wrap--show-reason .qc-orders-reason {{ display: table-cell; }}
+  .qc-orders-reason-toggle {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }}
   .qc-orders-table tr.qc-orders-buy td.qc-orders-type {{ color: var(--status-good); }}
   .qc-orders-table tr.qc-orders-sell td.qc-orders-type {{ color: var(--status-critical); }}
   .qc-orders-table tbody tr:hover {{ background: var(--wash-1); }}
@@ -819,6 +955,78 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     flex: none;
     line-height: 1.5;
   }}
+  /* Fixed-size readout, always visible above the plot -- unlike .qc-tooltip
+     (which floats at the cursor and can sit over the very bars it's
+     describing), this never moves and never changes height: hovering a
+     quiet bar vs. a stop-loss exit with a long explanation looks different
+     in content only, never in footprint. "price" kind (OHLC/RSI/SMA/trade
+     events, one per symbol) and "lines" kind (Equity/Drawdown's plain
+     multi-series list) get their own fixed heights since their content
+     shapes genuinely differ -- each is still internally fixed. */
+  .qc-readout {{
+    border: 1px solid var(--wash-3);
+    border-radius: 10px;
+    padding: 6px 14px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+  }}
+  .qc-readout[data-qc-readout-kind="price"] {{ height: 62px; }}
+  .qc-readout[data-qc-readout-kind="lines"] {{ height: 34px; }}
+  /* Equity only (see readout_kind in to_html()) -- a second line for the
+     Action marker's sold/bought summary, same fixed 2-line height as
+     "price"'s own OHLC + event rows. */
+  .qc-readout[data-qc-readout-kind="lines-event"] {{ height: 62px; }}
+  /* Equity's Candles view (see the equityViewToggle click handler in
+     _INTERACTION_SCRIPT, which swaps this attribute at toggle time, not
+     build time) -- 3 lines (equity total + return, vs-benchmark + trade
+     count, best/worst trade), taller than "lines-event"'s 2. Switching
+     Lines/Candles is a deliberate view change, not something that happens
+     mid-hover, so this height difference is never something the reader
+     sees jump while just moving the mouse across one view. */
+  .qc-readout[data-qc-readout-kind="candles-summary"] {{ height: 90px; }}
+  .qc-ro-line {{
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    min-width: 0;
+  }}
+  /* Only the date and the O/H/L/C (+ indicator) VALUES get a fixed slot --
+     those are the numbers actually being tracked bar to bar, and a 1-digit
+     vs. 2-digit day or a 2 vs. 4-figure price visibly shifting everything
+     after it is what "moving so much" meant. The event label (Buy/Sell/
+     Holding) does NOT get one -- that reads as gappy for short labels like
+     "Holding", and dense/close beats aligned there; the reason right after
+     it just follows immediately with one normal word-space. --qc-num-w is
+     computed once per chart in attach() (see sizeReadoutNumWidths), sized
+     to THIS symbol's own actual price range, not a generic worst case --
+     denser for a $5 ETF than a $700 one. */
+  .qc-ro-date {{ font-weight: 700; color: var(--ink-primary); flex: none; display: inline-block; width: 64px; font-variant-numeric: tabular-nums; }}
+  .qc-ro-ohlc {{ color: var(--ink-secondary); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .qc-ro-ohlc b {{ color: var(--ink-primary); font-weight: 700; }}
+  .qc-ro-num {{ display: inline-block; width: var(--qc-num-w, 5ch); text-align: right; margin-right: 7px; }}
+  .qc-ro-daydot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 2px; flex: none; }}
+  .qc-ro-ind {{ color: var(--ink-muted); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .qc-ro-ind b {{ color: var(--ink-secondary); font-weight: 700; }}
+  .qc-ro-ind .qc-ro-num {{ width: var(--qc-ind-num-w, 4ch); }}
+  .qc-ro-ev {{ font-weight: 700; flex: none; white-space: nowrap; }}
+  .qc-ro-reason {{ flex: 1 1 auto; min-width: 0; color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+  .qc-ro-reason em {{ color: var(--ink-primary); font-style: normal; font-weight: 600; }}
+  .qc-ro-shares {{ flex: none; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .qc-ro-result {{ flex: none; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .qc-ro-empty {{ color: var(--ink-muted); font-style: italic; }}
+  /* Equity/Drawdown's own single-line readout -- just the strategy's own
+     line (color dot + name + current value), not every benchmark too (that
+     read as too long/busy in practice). */
+  .qc-ro-lines {{ display: flex; align-items: baseline; gap: 10px; overflow: hidden; white-space: nowrap; min-width: 0; font-variant-numeric: tabular-nums; }}
+  .qc-ro-sym {{ display: inline-flex; align-items: baseline; gap: 5px; flex: none; }}
+  .qc-ro-sym-dot {{ width: 7px; height: 7px; border-radius: 2px; flex: none; }}
   .qc-crosshair {{
     position: fixed;
     z-index: 9998;
@@ -979,6 +1187,24 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     color: var(--ink-primary);
     box-shadow: 0 1px 2px var(--wash-4);
   }}
+  .qc-settings-check {{
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+    padding: 7px 2px;
+  }}
+  .qc-settings-check input {{ cursor: pointer; }}
+  /* The readout box defaults ON, the floating tooltip OFF (see
+     applyHoverInfoSettings in _INTERACTION_SCRIPT) -- this class is only
+     ever added to hide the readout when the user explicitly turns it back
+     off; the bubble's own on/off instead gates its JS at render() time,
+     since its visibility was already fully JS-driven (never just CSS)
+     before this setting existed. */
+  .qc-hide-readout .qc-readout {{ display: none; }}
 </style>
 </head>
 <body>
@@ -1002,6 +1228,20 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     <span class="qc-appearance-btn qc-appearance-btn--text" data-appearance="system" title="Match system setting">Auto</span>
     <span class="qc-appearance-btn" data-appearance="dark" title="Dark">&#9790;</span>
   </div>
+  <div class="qc-settings-title" style="margin-top:14px;">Hover Info</div>
+  <label class="qc-settings-check">
+    <input type="checkbox" id="qc-toggle-readout">
+    <span>Info bar (above chart)</span>
+  </label>
+  <label class="qc-settings-check">
+    <input type="checkbox" id="qc-toggle-bubble">
+    <span>Floating tooltip</span>
+  </label>
+  <div class="qc-settings-title" style="margin-top:14px;">Equity Chart</div>
+  <label class="qc-settings-check">
+    <input type="checkbox" id="qc-toggle-equity-actions">
+    <span>Buy/sell action markers</span>
+  </label>
 </div>
 <script>window.QC_THEME_DATA = {theme_data};</script>
 <script>{interaction_script}</script>
@@ -1062,9 +1302,39 @@ _INTERACTION_SCRIPT = r"""
   // this, since Plotly bakes color values into each one's own JSON rather
   // than reading them from CSS.
   var THEME_KEY = "qc-appearance";
+  // Declared here (not down by hideOverlays/entryAt, its original spot) --
+  // applyChartsForTheme's readout-refresh loop below reads it on the very
+  // FIRST applyAppearance() call at page load, which runs well before this
+  // script ever reaches attach()/the pointer-event wiring further down; a
+  // `var` only gets its [] assignment when execution actually reaches that
+  // line, so leaving the assignment down there left `charts` genuinely
+  // undefined at the time applyChartsForTheme's forEach ran, throwing and
+  // aborting the whole IIFE before it ever reached the qc-ready reveal --
+  // confirmed as the cause of the page staying blank/invisible.
+  var charts = [];
 
   function storedAppearance() {
     try { return window.localStorage.getItem(THEME_KEY) || "system"; } catch (e) { return "system"; }
+  }
+
+  // The readout box (.qc-readout) is the default hover-info surface now;
+  // the floating .qc-tooltip bubble it replaced stays fully wired up (see
+  // render() below), just off by default -- either can be switched back on
+  // independently from the settings popover (see the Hover Info section
+  // there). Bare boolean localStorage flags, not baked into THEME_KEY's own
+  // "light"/"dark"/"system" values, since these two are unrelated to
+  // appearance and each toggles on its own.
+  function readoutEnabled() {
+    try { return window.localStorage.getItem("qc-show-readout") !== "0"; } catch (e) { return true; }
+  }
+  function bubbleEnabled() {
+    try { return window.localStorage.getItem("qc-show-bubble") === "1"; } catch (e) { return false; }
+  }
+  // On by default, like the readout box -- see applyEquityActionsSetting
+  // for how this both hides the Action marker trace itself and blanks the
+  // readout bar's event/holding line (computeLinesReadout's withEvent arg).
+  function equityActionsEnabled() {
+    try { return window.localStorage.getItem("qc-show-equity-actions") !== "0"; } catch (e) { return true; }
   }
   function systemPrefersDark() {
     return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -1111,6 +1381,17 @@ _INTERACTION_SCRIPT = r"""
       // by measuring real rendered content (see fitTableHeight below) --
       // re-run it after a theme swap in case anything shifted.
       if (divId.indexOf("qc-table-") === 0) fitTableHeight(gd);
+    });
+    // The readout box's dot/line colors are baked into each Plotly trace's
+    // own JSON per-theme (same as every chart color), not driven by a CSS
+    // var the way its TEXT is -- Plotly.react above just swapped those in,
+    // so re-render whatever bar was already showing (or the default last
+    // bar, pre-first-hover) to pick the new colors up immediately rather
+    // than leaving them stale until the next hover.
+    charts.forEach(function (entry) {
+      if (!entry.readoutEl) return;
+      if (entry.lastReadoutIdx === null) renderReadoutDefault(entry);
+      else renderReadoutAt(entry, entry.lastReadoutIdx);
     });
   }
 
@@ -1178,6 +1459,78 @@ _INTERACTION_SCRIPT = r"""
     }
   });
 
+  // Readout box: CSS-driven (one class covers every card's own .qc-readout
+  // at once). Bubble: nothing to toggle here beyond the checkbox's own
+  // state -- render() below reads bubbleEnabled() fresh on every hover, so
+  // there's no separate "apply" step needed for it the way the readout's
+  // display:none swap needs one.
+  function applyHoverInfoSettings() {
+    document.documentElement.classList.toggle("qc-hide-readout", !readoutEnabled());
+    var cbReadout = document.getElementById("qc-toggle-readout");
+    var cbBubble = document.getElementById("qc-toggle-bubble");
+    if (cbReadout) cbReadout.checked = readoutEnabled();
+    if (cbBubble) cbBubble.checked = bubbleEnabled();
+  }
+  applyHoverInfoSettings();
+  var toggleReadoutEl = document.getElementById("qc-toggle-readout");
+  if (toggleReadoutEl) {
+    toggleReadoutEl.addEventListener("change", function () {
+      try { window.localStorage.setItem("qc-show-readout", toggleReadoutEl.checked ? "1" : "0"); } catch (e) {}
+      applyHoverInfoSettings();
+    });
+  }
+  var toggleBubbleEl = document.getElementById("qc-toggle-bubble");
+  if (toggleBubbleEl) {
+    toggleBubbleEl.addEventListener("change", function () {
+      try { window.localStorage.setItem("qc-show-bubble", toggleBubbleEl.checked ? "1" : "0"); } catch (e) {}
+      applyHoverInfoSettings();
+    });
+  }
+
+  // Equity's Action markers (see _add_equity_action_markers) + the readout
+  // bar's matching event/holding line (computeLinesReadout's withEvent arg,
+  // read fresh on every hover -- no re-render needed for THAT half; only
+  // the currently-displayed bar needs one immediately below, same as
+  // applyChartsForTheme already does after a theme swap). The Action
+  // trace's own visibility survives a later theme switch for free -- see
+  // applyChartsForTheme's visibleByName preservation, which is already
+  // generic across every trace, not just Line/Candles.
+  function applyEquityActionsSetting() {
+    var enabled = equityActionsEnabled();
+    var cbActions = document.getElementById("qc-toggle-equity-actions");
+    if (cbActions) cbActions.checked = enabled;
+    document.querySelectorAll(".plotly-graph-div").forEach(function (gd) {
+      if (!gd.data) return;
+      // Skip while Candles view is active (any candlestick trace currently
+      // visible, see _add_equity_candles) -- that view is meant to show
+      // JUST candles, so the Action trace stays forced-hidden regardless
+      // of this setting until the Lines/Candles toggle switches back,
+      // which already applies equityActionsEnabled() itself at that point.
+      var actionIdx = -1, inCandlesView = false;
+      gd.data.forEach(function (t, i) {
+        if (t.name === "Action") actionIdx = i;
+        if (t.type === "candlestick" && t.visible !== false) inCandlesView = true;
+      });
+      if (actionIdx < 0 || inCandlesView) return;
+      Plotly.restyle(gd, { visible: enabled }, [actionIdx]);
+    });
+    charts.forEach(function (entry) {
+      if (!entry.readoutEl || entry.readoutKind !== "lines-event") return;
+      if (entry.lastReadoutIdx === null) renderReadoutDefault(entry);
+      else renderReadoutAt(entry, entry.lastReadoutIdx);
+    });
+  }
+  applyEquityActionsSetting();
+  var toggleEquityActionsEl = document.getElementById("qc-toggle-equity-actions");
+  if (toggleEquityActionsEl) {
+    toggleEquityActionsEl.addEventListener("change", function () {
+      try {
+        window.localStorage.setItem("qc-show-equity-actions", toggleEquityActionsEl.checked ? "1" : "0");
+      } catch (e) {}
+      applyEquityActionsSetting();
+    });
+  }
+
   var tooltip = document.getElementById("qc-tooltip");
   var crosshair = document.getElementById("qc-crosshair");
   var crosshairH = document.getElementById("qc-crosshair-h");
@@ -1193,7 +1546,7 @@ _INTERACTION_SCRIPT = r"""
   // Mirrors _MARKER_GLYPHS in the Python side (used for the chart legend) so
   // the tooltip's marker rows read the same shape as the marker they refer to,
   // instead of a plain dot that doesn't distinguish buy from sell.
-  var MARKER_GLYPHS = { "arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle": "<b>i</b>" };
+  var MARKER_GLYPHS = { "arrow-up": "▲", "arrow-down": "▼", "x": "✕", "diamond": "◆", "circle-open": "<b>i</b>" };
 
   function fmtValue(value, spec) {
     if (value === null || value === undefined || isNaN(value)) return "N/A";
@@ -1203,6 +1556,42 @@ _INTERACTION_SCRIPT = r"""
     parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     return parts.join(".");
   }
+
+  // ---- fixed-size readout (.qc-readout) formatting -- deliberately its OWN
+  // helpers, not reusing fmtDate/buildRows's conventions, since the readout
+  // box has its own explicit format requirements (D MMM 'YY dates, trailing-
+  // currency "N.NN$" for money, bold-letter OHLC) that the floating .qc-tooltip
+  // bubble (left exactly as it was) doesn't share.
+  var RO_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function fmtReadoutDate(ms) {
+    var d = new Date(ms);
+    return d.getUTCDate() + " " + RO_MONTHS[d.getUTCMonth()] + " '" + String(d.getUTCFullYear()).slice(-2);
+  }
+  function fmtCur(v) { return fmtValue(v, null) + "$"; }
+  function fmtMoney(v) { return (v >= 0 ? "+" : "-") + fmtValue(Math.abs(v), null) + "$"; }
+  function fmtShares(n) { return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function roEsc(t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+  // Reason strings (Signals.buy_reason/sell_reason, see tactical_allocation.py
+  // and engine.py's own stop-loss/trailing-stop explanations) quote the
+  // matched state/rule name in real single-quotes -- highlighted the same
+  // way a Buy/Sell marker's OWN hovertext already does, just built fresh here
+  // since the readout box formats everything independently of hover_entry/
+  // hover_exit's pre-rendered HTML (see meta.trades' raw fields below).
+  function readoutStyleReason(t) {
+    return roEsc(t || "").replace(/&#39;([^&]*)&#39;|'([^']*)'/, function (m, a, b) {
+      return "<em>&lsquo;" + (a || b) + "&rsquo;</em>";
+    });
+  }
+  // Colors match the SAME markers already drawn on the Price chart itself
+  // (see _add_trade_markers/legend_items in equity.py) -- trailing-stop's
+  // categorical-4 purple in particular, so the readout never introduces a
+  // color the chart doesn't already use for the exact same thing.
+  var RO_EVENT_META = {
+    buy: { glyph: "▲", label: "Buy", colorVar: "--buy-color" },
+    signal: { glyph: "▼", label: "Sell · signal", colorVar: "--sell-color" },
+    stop_loss: { glyph: "✕", label: "Sell · stop-loss", colorVar: "--status-critical" },
+    trailing_stop: { glyph: "◆", label: "Sell · trailing-stop", colorVar: "--categorical-4" },
+  };
 
   function toMs(v) {
     if (v instanceof Date) return v.getTime();
@@ -1383,10 +1772,19 @@ _INTERACTION_SCRIPT = r"""
             stopInfo = { dateMs: xsMs[idx], stopLevel: stopLevel };
           }
         }
+        // marker.color is a single hex string on every OTHER marker trace
+        // (Buy/Sell/Milestone all use one fixed color) but a per-POINT
+        // array on the Equity chart's Action marker (see
+        // _add_equity_action_markers -- buy/sell/rotation each get their
+        // own color on the same trace) -- Array.isArray here picks out the
+        // right single point's color either way, rather than silently
+        // stringifying the whole array into an invalid multi-value CSS
+        // color on anything past the very first point.
+        var markerColor = trace.marker && trace.marker.color;
         rows.push({
           marker: true,
           symbol: (trace.marker && trace.marker.symbol) || "circle",
-          color: (trace.marker && trace.marker.color) || "#898781",
+          color: (Array.isArray(markerColor) ? markerColor[idx] : markerColor) || "#898781",
           text: (trace.hovertext && trace.hovertext[idx]) || "",
         });
       } else {
@@ -1481,12 +1879,415 @@ _INTERACTION_SCRIPT = r"""
     return html;
   }
 
+  // ==================== fixed-size readout (.qc-readout) ====================
+  // Independent data path from computeRows/buildRows above (which stay
+  // exactly as they were, driving the floating .qc-tooltip bubble only) --
+  // the readout needs OHLC regardless of the Line/Candles toggle (computeRows
+  // skips the candlestick trace whenever it's the hidden one, since the
+  // bubble should only ever describe what's currently on screen; this box's
+  // whole point is a stable, always-on summary, so it reads the candlestick
+  // trace's own data directly, visible or not) and raw trade fields (see
+  // meta.trades' entryReason/exitPrice/exitType/exitReason/pnl/returnPercent
+  // in _price_figure) rather than the bubble's own pre-rendered hover_entry/
+  // hover_exit HTML strings, since it formats everything in its own style.
+
+  function readoutOhlcTrace(gd) {
+    for (var i = 0; i < gd.data.length; i++) {
+      if (gd.data[i].type === "candlestick") return gd.data[i];
+    }
+    return null;
+  }
+
+  function readoutLineTraces(gd) {
+    var out = [];
+    for (var i = 0; i < gd.data.length; i++) {
+      var t = gd.data[i];
+      if (t.visible === false) continue;
+      if (!t.mode || t.mode.indexOf("lines") === -1) continue;
+      out.push(t);
+    }
+    return out;
+  }
+
+  function readoutIdxFromClientX(gd, clientX, xsMs) {
+    var fullLayout = gd._fullLayout;
+    var plotPx = clientX - gd.getBoundingClientRect().left - fullLayout._size.l;
+    return nearestIndex(xsMs, toMs(fullLayout.xaxis.p2d(plotPx)));
+  }
+
+  // How wide THIS symbol's own O/H/L/C and indicator numbers actually get,
+  // in character count -- computed once (attach() calls this, not the
+  // per-hover render path) from this specific chart's own full data range,
+  // not a single generic width sized for the worst case across every
+  // possible symbol. A $5 ETF gets a noticeably denser box than a $700 one,
+  // instead of both paying for room neither of them needs. Widths are set
+  // as CSS custom properties (see --qc-num-w/--qc-ind-num-w in .qc-ro-num)
+  // directly on this chart's own readout element, so different charts on
+  // the same page size independently.
+  function maxFormattedLen(values) {
+    var max = 0;
+    for (var i = 0; i < values.length; i++) {
+      var v = values[i];
+      if (v === null || v === undefined || isNaN(v)) continue;
+      var len = fmtValue(v, null).length;
+      if (len > max) max = len;
+    }
+    return max;
+  }
+  function sizeReadoutNumWidths(entry) {
+    if (entry.readoutKind !== "price" || !entry.readoutEl) return;
+    var ohlcTrace = readoutOhlcTrace(entry.gd);
+    if (ohlcTrace) {
+      var ohlc = ohlcCache(ohlcTrace);
+      var maxLen = Math.max(
+        maxFormattedLen(ohlc.open), maxFormattedLen(ohlc.high),
+        maxFormattedLen(ohlc.low), maxFormattedLen(ohlc.close)
+      );
+      if (maxLen > 0) entry.readoutEl.style.setProperty("--qc-num-w", (maxLen + 0.3) + "ch");
+    }
+    var indMax = 0;
+    entry.gd.data.forEach(function (trace) {
+      if (trace.type === "candlestick") return;
+      if (trace.mode && trace.mode.indexOf("markers") !== -1) return;
+      if (typeof trace.name === "string" && trace.name.slice(-6) === " price") return;
+      var len = maxFormattedLen(yCache(trace));
+      if (len > indMax) indMax = len;
+    });
+    if (indMax > 0) entry.readoutEl.style.setProperty("--qc-ind-num-w", (indMax + 0.3) + "ch");
+  }
+
+  // Price-chart readout: OHLC + every still-visible indicator line (RSI/SMA/
+  // etc., whatever the strategy configured -- see indicators_by_symbol/
+  // secondary_indicators_by_symbol) + whichever trade EVENT (buy/sell) or
+  // open position covers this exact bar.
+  function computePriceReadout(gd, idx) {
+    var ohlcTrace = readoutOhlcTrace(gd);
+    if (!ohlcTrace) return null;
+    var xsMs = xMsCache(ohlcTrace);
+    if (idx < 0 || idx >= xsMs.length) return null;
+    var ohlc = ohlcCache(ohlcTrace);
+
+    var indicators = [];
+    gd.data.forEach(function (trace) {
+      if (trace.visible === false) return;
+      if (trace.type === "candlestick") return;
+      if (trace.mode && trace.mode.indexOf("markers") !== -1) return;
+      if (typeof trace.name === "string" && trace.name.slice(-6) === " price") return;
+      var v = yCache(trace)[idx];
+      if (v === null || v === undefined || isNaN(v)) return;
+      indicators.push({ name: trace.name, value: v, format: trace.meta });
+    });
+
+    var trades = (gd.layout && gd.layout.meta && gd.layout.meta.trades) || [];
+    var event = null;
+    trades.forEach(function (t) {
+      if (idx === t.startIdx) event = { kind: "buy", trade: t };
+      else if (t.exitPrice != null && idx === t.endIdx) event = { kind: t.exitType, trade: t };
+    });
+    var openTrade = null;
+    if (!event) {
+      trades.forEach(function (t) {
+        var stillCoversIdx = idx > t.startIdx && idx <= t.endIdx && (t.exitPrice == null || idx < t.endIdx);
+        if (stillCoversIdx) openTrade = t;
+      });
+    }
+
+    return {
+      dateMs: xsMs[idx],
+      ohlc: { open: ohlc.open[idx], high: ohlc.high[idx], low: ohlc.low[idx], close: ohlc.close[idx] },
+      indicators: indicators, event: event, openTrade: openTrade,
+    };
+  }
+
+  // Equity/Drawdown readout: the strategy's own line (always traces[0], see
+  // _equity_figure/_drawdown_figure) plus the S&P benchmark specifically if
+  // one is configured (matched by "SPY" in its own label, e.g. "SPY: Buy &
+  // Hold") -- showing EVERY benchmark read as too long/busy, but Strategy
+  // alone dropped the one comparison point that actually matters most.
+  // Falls back to Strategy alone when no SPY-labeled benchmark exists.
+  function computeLinesReadout(gd, idx, withEvent) {
+    var traces = readoutLineTraces(gd);
+    if (!traces.length) return null;
+    var strategyTrace = traces[0];
+    var xsMs = xMsCache(strategyTrace);
+    if (idx < 0 || idx >= xsMs.length) return null;
+    var dateMs = xsMs[idx];
+    var series = [{
+      name: "Strategy", color: (strategyTrace.line && strategyTrace.line.color) || "#898781",
+      value: yCache(strategyTrace)[idx], format: strategyTrace.meta,
+    }];
+    for (var i = 1; i < traces.length; i++) {
+      if (typeof traces[i].name === "string" && traces[i].name.toUpperCase().indexOf("SPY") !== -1) {
+        var spyTrace = traces[i];
+        series.push({
+          name: "S&P", color: (spyTrace.line && spyTrace.line.color) || "#898781",
+          value: yCache(spyTrace)[idx], format: spyTrace.meta,
+        });
+        break;
+      }
+    }
+    // event stays undefined (not null) when withEvent is false (Drawdown,
+    // see readout_kind in to_html()) -- renderLinesReadout tells that
+    // "this chart never shows an event line" apart from null's "it does,
+    // just nothing happened on this exact bar" via that distinction.
+    var event, holdings;
+    if (withEvent) {
+      event = null;
+      for (var j = 0; j < gd.data.length; j++) {
+        if (gd.data[j].name === "Action") {
+          var actionTrace = gd.data[j];
+          var actionXsMs = xMsCache(actionTrace);
+          var aIdx = nearestIndex(actionXsMs, dateMs);
+          // Exact-day match only (not the floating bubble's own 2-day
+          // marker-proximity window) -- this line reads as "what happened
+          // ON this bar," so hovering a day next to a real action must NOT
+          // light it up, only landing on that action's own day should.
+          if (aIdx >= 0 && actionXsMs[aIdx] === dateMs && actionTrace.customdata) {
+            event = actionTrace.customdata[aIdx];
+          }
+          break;
+        }
+      }
+      // Same trace, same idx -- strategyTrace.customdata is the per-date
+      // holdings list built in _equity_holdings_customdata, aligned 1:1
+      // with this trace's own x/y (unlike the Action trace's sparse dates,
+      // no separate lookup needed).
+      var cd = strategyTrace.customdata && strategyTrace.customdata[idx];
+      holdings = (cd && cd.holdings) || [];
+    }
+    return { dateMs: dateMs, series: series, event: event, holdings: holdings };
+  }
+
+  function renderPriceReadout(el, data) {
+    if (!data) { el.innerHTML = ""; return; }
+    var o = data.ohlc;
+    var dayColor = o.close >= o.open ? "var(--status-good)" : "var(--status-critical)";
+    var indHtml = data.indicators.map(function (ind) {
+      return "<b>" + roEsc(ind.name) + "</b> <span class=\"qc-ro-num\">" + fmtValue(ind.value, ind.format) + "</span>";
+    }).join("");
+    var line1 =
+      '<span class="qc-ro-date">' + fmtReadoutDate(data.dateMs) + "</span>" +
+      '<span class="qc-ro-daydot" style="background:' + dayColor + ';"></span>' +
+      '<span class="qc-ro-ohlc"><b>O</b>&nbsp;<span class="qc-ro-num">' + fmtValue(o.open, null) + '</span>&nbsp;<b>H</b>&nbsp;<span class="qc-ro-num">' + fmtValue(o.high, null) +
+      '</span>&nbsp;<b>L</b>&nbsp;<span class="qc-ro-num">' + fmtValue(o.low, null) + '</span>&nbsp;<b>C</b>&nbsp;<span class="qc-ro-num">' + fmtValue(o.close, null) + "</span></span>" +
+      (indHtml ? '<span class="qc-ro-ind">' + indHtml + "</span>" : "");
+
+    var line2;
+    if (data.event) {
+      var meta = RO_EVENT_META[data.event.kind];
+      var t = data.event.trade;
+      var isBuy = data.event.kind === "buy";
+      var reasonTxt = isBuy ? t.entryReason : t.exitReason;
+      var sharePrice = isBuy ? t.entryPrice : t.exitPrice;
+      var resultHtml = "";
+      if (!isBuy && t.returnPercent != null && t.pnl != null) {
+        var pcolor = t.returnPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+        resultHtml = '<span class="qc-ro-result" style="color:' + pcolor + '">' +
+          (t.returnPercent >= 0 ? "+" : "") + t.returnPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(t.pnl) + "</span>";
+      }
+      line2 =
+        '<span class="qc-ro-ev" style="color:var(' + meta.colorVar + ');">' + meta.glyph + " " + meta.label + "</span>" +
+        '<span class="qc-ro-reason">' + readoutStyleReason(reasonTxt) + "</span>" +
+        '<span class="qc-ro-shares">' + fmtShares(t.shares) + " shares @ " + fmtCur(sharePrice) + "</span>" +
+        resultHtml;
+    } else if (data.openTrade) {
+      var t2 = data.openTrade;
+      var gainPercent = (o.close - t2.entryPrice) / t2.entryPrice * 100;
+      var gainDollar = (o.close - t2.entryPrice) * t2.shares;
+      var hcolor = gainPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+      line2 =
+        '<span class="qc-ro-ev" style="color:var(--ink-muted);">● Holding</span>' +
+        '<span class="qc-ro-result" style="color:' + hcolor + '">' +
+        (gainPercent >= 0 ? "+" : "") + gainPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(gainDollar) + "</span>";
+    } else {
+      line2 = '<span class="qc-ro-empty">No trade event near this bar</span>';
+    }
+    el.innerHTML = '<div class="qc-ro-line">' + line1 + '</div><div class="qc-ro-line">' + line2 + "</div>";
+  }
+
+  function renderLinesReadout(el, data) {
+    if (!data) { el.innerHTML = ""; return; }
+    var symHtml = data.series.map(function (s) {
+      return '<span class="qc-ro-sym"><span class="qc-ro-sym-dot" style="background:' + s.color + ';"></span>' +
+        roEsc(s.name) + ' <b>' + fmtValue(s.value, s.format) + "</b></span>";
+    }).join("");
+    var dateAndSeriesHtml = '<span class="qc-ro-date">' + fmtReadoutDate(data.dateMs) + "</span>" + symHtml;
+    // Drawdown (data.event === undefined, see computeLinesReadout) keeps the
+    // exact original single-line markup/class -- unaffected by any of the
+    // event-line work below, which only ever runs for Equity.
+    if (data.event === undefined) {
+      el.innerHTML = '<div class="qc-ro-lines">' + dateAndSeriesHtml + "</div>";
+      return;
+    }
+    var ev = data.event;
+    var line2;
+    if (ev && (ev.sells.length || ev.buys.length)) {
+      var parts = [];
+      if (ev.sells.length) {
+        var s = ev.sells[0];
+        var moreSells = ev.sells.length > 1 ? " +" + (ev.sells.length - 1) + " more" : "";
+        var sColor = s.returnPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+        parts.push(
+          '<span class="qc-ro-ev" style="color:var(--sell-color);">&#9660; Sold ' + roEsc(s.symbol) + moreSells + "</span>" +
+          '<span class="qc-ro-result" style="color:' + sColor + '">' +
+          (s.returnPercent >= 0 ? "+" : "") + s.returnPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(s.pnl) + "</span>"
+        );
+      }
+      if (ev.buys.length) {
+        var b = ev.buys[0];
+        var moreBuys = ev.buys.length > 1 ? " +" + (ev.buys.length - 1) + " more" : "";
+        parts.push('<span class="qc-ro-ev" style="color:var(--buy-color);">&#9650; Bought ' + roEsc(b.symbol) + moreBuys + "</span>");
+      }
+      line2 = parts.join("");
+    } else if (data.holdings && data.holdings.length) {
+      var h = data.holdings[0];
+      var moreH = data.holdings.length > 1 ? " +" + (data.holdings.length - 1) + " more" : "";
+      var hColor = h.unrealizedPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+      line2 =
+        '<span class="qc-ro-ev" style="color:var(--ink-muted);">&#9679; Holding ' + roEsc(h.symbol) + moreH + "</span>" +
+        '<span class="qc-ro-result" style="color:' + hColor + '">' +
+        (h.unrealizedPercent >= 0 ? "+" : "") + h.unrealizedPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(h.unrealizedDollar) + "</span>";
+    } else {
+      line2 = '<span class="qc-ro-empty">No position</span>';
+    }
+    el.innerHTML = '<div class="qc-ro-line">' + dateAndSeriesHtml + '</div><div class="qc-ro-line">' + line2 + "</div>";
+  }
+
+  // Equity's Candles view: unlike readoutOhlcTrace (Price's own candlestick
+  // toggle, always exactly one trace, read regardless of visibility -- see
+  // its own comment), Equity has FOUR candlestick traces (Day/Week/Month/
+  // Year, see _add_equity_candles) and only ever wants whichever one the
+  // period selector currently has visible.
+  function readoutActiveCandleTrace(gd) {
+    for (var i = 0; i < gd.data.length; i++) {
+      if (gd.data[i].type === "candlestick" && gd.data[i].visible !== false) return gd.data[i];
+    }
+    return null;
+  }
+
+  // Reads the active candle's own customdata (see _equity_period_candles)
+  // directly -- same "don't scrape hovertext markup, read the raw fields"
+  // split every other readout path on this page already uses, and this
+  // trace has no hovertext at all (hoverinfo="none", nothing for the
+  // floating bubble to show here).
+  function computeCandlesReadout(gd, idx) {
+    var trace = readoutActiveCandleTrace(gd);
+    if (!trace) return null;
+    var xsMs = xMsCache(trace);
+    if (idx < 0 || idx >= xsMs.length) return null;
+    var summary = trace.customdata && trace.customdata[idx];
+    // The candle's own close IS the period-end equity total -- read
+    // straight from ohlcCache rather than duplicating it into
+    // _equity_period_candles' customdata as a second copy of the same
+    // number.
+    var equityTotal = ohlcCache(trace).close[idx];
+    return { dateMs: xsMs[idx], equityTotal: equityTotal, summary: summary || null };
+  }
+
+  function renderCandlesReadout(el, data) {
+    if (!data) { el.innerHTML = ""; return; }
+    var s = data.summary;
+    if (!s) {
+      el.innerHTML = '<div class="qc-ro-line"><span class="qc-ro-date">' + fmtReadoutDate(data.dateMs) +
+        '</span></div><div class="qc-ro-line"><span class="qc-ro-empty">No data</span></div>';
+      return;
+    }
+    var retColor = s.returnPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
+    // Line 1: where you stood (equity total) and how the period went
+    // (return %/$) -- the two headline facts.
+    var line1 =
+      '<span class="qc-ro-date">' + fmtReadoutDate(data.dateMs) + "</span>" +
+      '<span class="qc-ro-ind"><b>' + fmtCur(data.equityTotal) + "</b></span>" +
+      '<span class="qc-ro-result" style="color:' + retColor + '">' +
+      (s.returnPercent >= 0 ? "+" : "") + s.returnPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(s.returnDollar) + "</span>";
+
+    // Line 2: context -- vs. the market, and how much trading happened.
+    var line2Parts = [];
+    if (s.benchmarkPercent !== null && s.benchmarkPercent !== undefined) {
+      line2Parts.push('<span class="qc-ro-ind">vs S&amp;P <b>' + (s.benchmarkPercent >= 0 ? "+" : "") +
+        s.benchmarkPercent.toFixed(1) + "%</b></span>");
+    }
+    if (s.tradeCount > 0) {
+      var winRate = Math.round(s.wins / s.tradeCount * 100);
+      line2Parts.push('<span class="qc-ro-shares">' + s.tradeCount + (s.tradeCount === 1 ? " trade" : " trades") +
+        " &middot; " + s.wins + "W " + s.losses + "L (" + winRate + "%)</span>");
+    } else {
+      line2Parts.push('<span class="qc-ro-empty">No trades closed this period</span>');
+    }
+    var line2 = line2Parts.join("");
+
+    // Line 3: what drove it -- the single best and worst trade, clearly
+    // labeled (not just the bare symbol) since "Best TQQQ +18%" alone read
+    // as ambiguous.
+    var line3;
+    if (s.best || s.worst) {
+      var line3Parts = [];
+      if (s.best) {
+        line3Parts.push('<span class="qc-ro-ev" style="color:var(--status-good);">Best Trade ' + roEsc(s.best.symbol) +
+          " " + (s.best.returnPercent >= 0 ? "+" : "") + s.best.returnPercent.toFixed(0) + "%</span>");
+      }
+      if (s.worst) {
+        line3Parts.push('<span class="qc-ro-ev" style="color:var(--status-critical);">Worst Trade ' + roEsc(s.worst.symbol) +
+          " " + s.worst.returnPercent.toFixed(0) + "%</span>");
+      }
+      line3 = line3Parts.join("");
+    } else {
+      line3 = '<span class="qc-ro-empty">&nbsp;</span>';
+    }
+    el.innerHTML = '<div class="qc-ro-line">' + line1 + '</div><div class="qc-ro-line">' + line2 +
+      '</div><div class="qc-ro-line">' + line3 + "</div>";
+  }
+
+  function readoutReferenceTrace(entry) {
+    if (entry.readoutKind === "price") return readoutOhlcTrace(entry.gd);
+    if (entry.readoutKind === "candles-summary") return readoutActiveCandleTrace(entry.gd);
+    var lines = readoutLineTraces(entry.gd);
+    return lines.length ? lines[0] : null;
+  }
+
+  function renderReadoutAt(entry, idx) {
+    if (!entry.readoutEl) return;
+    entry.lastReadoutIdx = idx;
+    if (entry.readoutKind === "price") {
+      renderPriceReadout(entry.readoutEl, computePriceReadout(entry.gd, idx));
+    } else if (entry.readoutKind === "candles-summary") {
+      renderCandlesReadout(entry.readoutEl, computeCandlesReadout(entry.gd, idx));
+    } else {
+      renderLinesReadout(entry.readoutEl, computeLinesReadout(
+        entry.gd, idx, entry.readoutKind === "lines-event" && equityActionsEnabled()
+      ));
+    }
+  }
+
+  // Updates on plain hover, independent of showInfo/press/zoom-gating above
+  // (that gating exists because the FLOATING bubble is disruptive to keep on
+  // screen at all times -- this fixed box has no such downside, so it can
+  // just always reflect whatever's under the cursor).
+  function renderReadout(entry, clientX) {
+    if (!entry.readoutEl) return;
+    var ref = readoutReferenceTrace(entry);
+    if (!ref) return;
+    var idx = readoutIdxFromClientX(entry.gd, clientX, xMsCache(ref));
+    if (idx < 0) return;
+    renderReadoutAt(entry, idx);
+  }
+
+  // Rest state (page load, or the cursor having left this specific chart) --
+  // the most recent bar, not empty, so the box always has something real to
+  // show rather than a blank space above the chart.
+  function renderReadoutDefault(entry) {
+    if (!entry.readoutEl) return;
+    var ref = readoutReferenceTrace(entry);
+    if (!ref) return;
+    renderReadoutAt(entry, xMsCache(ref).length - 1);
+  }
+
   // All charts share one tooltip/crosshair pair, so exactly one coordinator
   // decides which chart (if any) owns them on a given mousemove -- letting
   // each chart's own listener independently show/hide the shared elements
   // caused whichever chart's listener ran last to always win, hiding the
-  // tooltip for every chart but the last one on the page.
-  var charts = [];
+  // tooltip for every chart but the last one on the page. (charts itself is
+  // declared up near THEME_KEY now -- see the comment there for why.)
 
   function hideOverlays() {
     tooltip.style.display = "none";
@@ -1587,7 +2388,7 @@ _INTERACTION_SCRIPT = r"""
     axisBadgeY.style.transform = "translate(-100%, -50%)";
     axisBadgeY.style.display = "block";
 
-    if (!result.rows.length) {
+    if (!result.rows.length || !bubbleEnabled()) {
       tooltip.style.display = "none";
       milestoneVLine.style.display = "none";
       stopLine.style.display = "none";
@@ -1746,6 +2547,23 @@ _INTERACTION_SCRIPT = r"""
       if (trace.yaxis === "y2") return;
       if (trace.mode && trace.mode.indexOf("markers") !== -1 || !trace.x || !trace.x.length) return;
       var xsMs = xMsCache(trace);
+      // A candlestick trace (Price's own, or Equity's monthly one -- see
+      // _add_equity_candles) has no .y at all (open/high/low/close
+      // instead), so it needs its own read here -- high/low are its real
+      // vertical extent, unlike yCache(trace) on a trace like this, which
+      // silently decodes to an empty array (no .y to decode) and would
+      // otherwise make this scan just skip it entirely, potentially
+      // clipping candles out of the fitted range once zoomed in.
+      if (trace.type === "candlestick") {
+        var ohlc = ohlcCache(trace);
+        for (var k = 0; k < xsMs.length; k++) {
+          if (xsMs[k] < lo || xsMs[k] > hi) continue;
+          var h = ohlc.high[k], l = ohlc.low[k];
+          if (h !== null && h !== undefined && !isNaN(h) && h > maxY) maxY = h;
+          if (l !== null && l !== undefined && !isNaN(l) && l < minY) minY = l;
+        }
+        return;
+      }
       var ys = yCache(trace);
       for (var i = 0; i < xsMs.length; i++) {
         if (xsMs[i] < lo || xsMs[i] > hi) continue;
@@ -1774,11 +2592,24 @@ _INTERACTION_SCRIPT = r"""
     var card = gd.closest(".qc-chart-card");
     var mode = (card && card.getAttribute("data-qc-mode")) || "press";
     var range = gd._fullLayout.xaxis.range;
+    var readoutEl = card && card.querySelector(".qc-readout");
     var entry = {
       gd: gd, pressed: false, mode: mode, fullRangeMs: [toMs(range[0]), toMs(range[1])],
       axisDrag: null, lastXRangeMs: [toMs(range[0]), toMs(range[1])], updatingY: false,
+      readoutEl: readoutEl, readoutKind: readoutEl ? readoutEl.getAttribute("data-qc-readout-kind") : null,
+      lastReadoutIdx: null,
     };
     charts.push(entry);
+    if (readoutEl) {
+      sizeReadoutNumWidths(entry);
+      renderReadoutDefault(entry);
+      // Own listener, not the shared window-level pointermove below --
+      // the box has no "which chart owns the cursor right now" ambiguity
+      // the floating bubble does (each card has its own, always-visible
+      // box), and reverting to the last bar on leave (not hiding) matches
+      // its whole point: something real is always showing above the chart.
+      gd.addEventListener("pointerleave", function () { renderReadoutDefault(entry); });
+    }
 
     // Pointer Events (not mousedown/mouseup) -- Safari in particular can
     // otherwise start its own native text/element-selection drag on
@@ -1925,6 +2756,7 @@ _INTERACTION_SCRIPT = r"""
       hideOverlays();
       return;
     }
+    renderReadout(entry, e.clientX);
     if (entry.mode === "hover" && isZoomed(entry)) {
       var zone = axisZone(entry.gd, e.clientX, e.clientY);
       if (zone) {
@@ -2002,6 +2834,91 @@ _INTERACTION_SCRIPT = r"""
     });
   });
 
+  // Shared by both handlers below -- declared once, ahead of either, so
+  // there's no dependence on hoisting order between them.
+  var CANDLE_NAME_BY_PERIOD = { D: "Equity (daily)", W: "Equity (weekly)", M: "Equity (monthly)", Y: "Equity (yearly)" };
+
+  // Equity Lines/Candles toggle. Unlike Price's Line/Candles switch (one
+  // line trace, one candlestick trace, matched by a " price"/" candles"
+  // name suffix), Equity's "Lines" state covers several traces at once
+  // (the Strategy line, every benchmark line, the Action markers) and
+  // "Candles" is whichever ONE of four period traces (see
+  // _add_equity_candles) the period selector below has picked -- so this
+  // classifies every trace by TYPE in one pass and restyles them all in a
+  // single Plotly.restyle call, rather than several. The Action trace is
+  // special-cased: switching back to Lines must respect the "Buy/sell
+  // action markers" settings toggle (equityActionsEnabled()), not force it
+  // back on unconditionally -- see applyEquityActionsSetting, which has
+  // the matching special case for the reverse direction.
+  document.querySelectorAll(".qc-equity-view-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var card = btn.closest(".qc-chart-card");
+      var gd = card && card.querySelector(".plotly-graph-div");
+      if (!gd || !gd.data.length) return;
+      var view = btn.getAttribute("data-view");
+      var isCandles = view === "candles";
+      var periodToggle = card.querySelector(".qc-equity-period-toggle");
+      var activePeriodBtn = periodToggle && periodToggle.querySelector(".qc-equity-period-btn--active");
+      var activePeriod = activePeriodBtn ? activePeriodBtn.getAttribute("data-period") : "M";
+      var targetCandleName = CANDLE_NAME_BY_PERIOD[activePeriod];
+      var visibleUpdates = gd.data.map(function (trace) {
+        if (trace.type === "candlestick") return isCandles && trace.name === targetCandleName;
+        if (trace.name === "Action") return !isCandles && equityActionsEnabled();
+        return !isCandles;
+      });
+      Plotly.restyle(gd, { visible: visibleUpdates });
+      if (periodToggle) periodToggle.style.display = isCandles ? "flex" : "none";
+      card.querySelectorAll(".qc-equity-view-btn").forEach(function (b) {
+        b.classList.toggle("qc-equity-view-btn--active", b === btn);
+      });
+      var readoutEl = card.querySelector(".qc-readout");
+      var newKind = isCandles ? "candles-summary" : "lines-event";
+      if (readoutEl) readoutEl.setAttribute("data-qc-readout-kind", newKind);
+      for (var i = 0; i < charts.length; i++) {
+        if (charts[i].gd !== gd) continue;
+        charts[i].readoutKind = newKind;
+        if (charts[i].lastReadoutIdx === null) renderReadoutDefault(charts[i]);
+        else renderReadoutAt(charts[i], charts[i].lastReadoutIdx);
+        break;
+      }
+    });
+  });
+
+  // Equity's Day/Week/Month/Year period selector -- only meaningful (and
+  // only visible, see the Lines/Candles handler above) once Candles is the
+  // active view. Same single-restyle-call idea: exactly one of the four
+  // candlestick traces (see _add_equity_candles) becomes visible, every
+  // other trace's current visibility is left untouched.
+  document.querySelectorAll(".qc-equity-period-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var card = btn.closest(".qc-chart-card");
+      var gd = card && card.querySelector(".plotly-graph-div");
+      if (!gd || !gd.data.length) return;
+      var targetCandleName = CANDLE_NAME_BY_PERIOD[btn.getAttribute("data-period")];
+      var sawCandlestick = false;
+      var visibleUpdates = gd.data.map(function (trace) {
+        if (trace.type === "candlestick") {
+          sawCandlestick = true;
+          return trace.name === targetCandleName;
+        }
+        return trace.visible !== false;
+      });
+      if (!sawCandlestick) return;
+      Plotly.restyle(gd, { visible: visibleUpdates });
+      card.querySelectorAll(".qc-equity-period-btn").forEach(function (b) {
+        b.classList.toggle("qc-equity-period-btn--active", b === btn);
+      });
+      for (var i = 0; i < charts.length; i++) {
+        if (charts[i].gd !== gd) continue;
+        if (charts[i].readoutKind === "candles-summary") {
+          if (charts[i].lastReadoutIdx === null) renderReadoutDefault(charts[i]);
+          else renderReadoutAt(charts[i], charts[i].lastReadoutIdx);
+        }
+        break;
+      }
+    });
+  });
+
   // Collapsible sections: one mechanism shared by every top-level card
   // (Price/Equity/Drawdown/Configuration/Statistics) AND each per-symbol
   // accordion item nested inside a multi-symbol Price section (see
@@ -2023,6 +2940,17 @@ _INTERACTION_SCRIPT = r"""
           if (gd.offsetParent !== null) Plotly.Plots.resize(gd);
         });
       }
+    });
+  });
+
+  // Orders "Show reason" toggle (see _ORDERS_REASON_TOGGLE_HTML) -- purely a
+  // CSS class flip, the Reason <td>/<th> cells are always in the DOM (see
+  // _orders_table_html), just display:none until this is checked.
+  document.querySelectorAll(".qc-orders-reason-checkbox").forEach(function (checkbox) {
+    checkbox.addEventListener("change", function () {
+      var section = checkbox.closest(".qc-section");
+      var wrap = section && section.querySelector(".qc-orders-wrap");
+      if (wrap) wrap.classList.toggle("qc-orders-wrap--show-reason", checkbox.checked);
     });
   });
 
@@ -2228,7 +3156,9 @@ class EquityChart:
     same as the other two charts.
     """
 
-    def __init__(self, result: BacktestResult, symbol_info: dict[str, SymbolInfo] | None = None) -> None:
+    def __init__(
+        self, result: BacktestResult, symbol_info: dict[str, SymbolInfo] | None = None, description: str | None = None
+    ) -> None:
         self.result = result
         # Best-effort company/fund name + exchange per traded symbol, shown
         # next to the ticker in the header's symbol pills (see
@@ -2236,6 +3166,14 @@ class EquityChart:
         # missing from this dict (or the dict being omitted entirely) just
         # renders that pill as a bare ticker, same as before this existed.
         self.symbol_info = symbol_info or {}
+        # Free-text blurb (e.g. "what this regime does and why"), author-
+        # supplied via a config's own [report] description -- None (the
+        # default) renders no Description card at all, same as any other
+        # optional report element here. When present it still renders inside
+        # the SAME collapsible qc-section every other card uses (see
+        # to_html), so "don't want to see it" is just clicking its own
+        # chevron closed -- no separate show/hide mechanism needed.
+        self.description = description
         # Which Theme the figure-building methods below currently read
         # colors from -- to_html() below builds the whole card list once per
         # theme (light embedded directly, dark extracted as Plotly.react-
@@ -2267,8 +3205,8 @@ class EquityChart:
         r = self.result
         graph_sections: list[tuple[str, list[tuple[str | None, go.Figure, list[tuple[str, str, str]]]]]] = []
         price_items = [(symbol, *self._price_figure(symbol)) for symbol in r.symbols]
-        graph_sections.append(("Price", price_items))
         graph_sections.append(("Equity", [(None, *self._equity_figure())]))
+        graph_sections.append(("Price", price_items))
         graph_sections.append(("Drawdown", [(None, *self._drawdown_figure())]))
         tables = [("Configuration", self._config_table()), ("Statistics", self._stats_table())]
         return graph_sections, tables
@@ -2294,11 +3232,37 @@ class EquityChart:
         light_theme_json: dict[str, str] = {}
         dark_theme_json: dict[str, str] = {}
         cards = [_header_card_html(r)]
+        is_tactical_allocation = isinstance(r.strategy, TacticalAllocationStrategy)
+        if self.description or is_tactical_allocation:
+            desc_header = _section_header_html(html.escape("Description"))
+            # Diagram (auto-derived from the strategy's own states, always
+            # in sync -- see _allocation_pipeline_html) comes first, the
+            # author's own free-text description (if any) below it -- the
+            # shape at a glance, then the why in prose.
+            pipeline_html = _allocation_pipeline_html(r.strategy) if is_tactical_allocation else ""
+            desc_text_html = (
+                f'<p class="qc-description-text">{html.escape(self.description).replace(chr(10), "<br>")}</p>'
+                if self.description
+                else ""
+            )
+            cards.append(
+                f'<div class="card qc-section">{desc_header}'
+                f'<div class="qc-section-body">{pipeline_html}{desc_text_html}</div></div>'
+            )
 
         for i, ((label, items), (_, dark_items)) in enumerate(zip(light_sections, dark_sections)):
             is_price = label == "Price"
-            mode_attr = ' data-qc-mode="hover"' if is_price else ""
-            controls_html = f"{_VIEW_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}" if is_price else ""
+            # Equity gets the same real hover+zoom/pan treatment as Price
+            # (see the matching dragmode/x_fixedrange=False in _equity_figure)
+            # -- Drawdown stays press-and-hold + fixed-range, unchanged.
+            is_equity = label == "Equity"
+            mode_attr = ' data-qc-mode="hover"' if is_price or is_equity else ""
+            if is_price:
+                controls_html = f"{_VIEW_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}"
+            elif is_equity:
+                controls_html = f"{_EQUITY_VIEW_TOGGLE_HTML}{_EQUITY_PERIOD_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}"
+            else:
+                controls_html = ""
 
             if len(items) == 1:
                 # Equity, Drawdown, or Price for a single-symbol backtest --
@@ -2321,7 +3285,18 @@ class EquityChart:
                     if item_label is not None
                     else ""
                 )
-                body = f'<div class="qc-section-body">{identity_html}{legend_html}{frag}</div>'
+                # "lines-event" (Equity only) vs plain "lines" (Drawdown) --
+                # distinct kinds, not a runtime check inside the readout JS,
+                # because the readout's height must be decided once at
+                # build time (see the CSS rule for each) to stay fixed and
+                # jitter-free -- Drawdown has no Action trace to show, ever,
+                # so it never reserves the extra line's height Equity does.
+                readout_kind = "price" if is_price else "lines-event" if is_equity else "lines"
+                readout_html = (
+                    f'<div class="qc-readout" id="{div_id}-readout" '
+                    f'data-qc-readout-kind="{readout_kind}"></div>'
+                )
+                body = f'<div class="qc-section-body">{identity_html}{legend_html}{readout_html}{frag}</div>'
                 header = _section_header_html(html.escape(label), controls_html)
                 cards.append(f'<div class="card qc-section qc-chart-card"{mode_attr}>{header}{body}</div>')
             else:
@@ -2329,7 +3304,18 @@ class EquityChart:
                 # titled with its own ticker + company/fund name + exchange
                 # (best-effort, see _symbol_title_html), since the outer
                 # "Price" card built below already carries the generic
-                # section label.
+                # section label. More than 2 symbols (a wide traded universe,
+                # e.g. every rotation candidate) starts each item COLLAPSED --
+                # otherwise the page opens to that many full-height charts
+                # already expanded, all before Equity/Drawdown/the tables are
+                # even reached. The outer "Price" card itself stays expanded
+                # either way; only the per-symbol items collapse. Safe even
+                # though a collapsed chart initializes while display:none --
+                # the SAME Plotly.Plots.resize-on-expand guard the toggle
+                # click handler already has for that (see its own comment)
+                # covers "started collapsed" exactly like "collapsed later."
+                collapse_items_by_default = len(items) > 2
+                collapsed_class = " qc-section--collapsed" if collapse_items_by_default else ""
                 item_cards = []
                 for j, ((item_label, fig, legend_items), (_, dark_fig, _)) in enumerate(zip(items, dark_items)):
                     div_id = f"qc-plot-{i}-{j}"
@@ -2339,9 +3325,10 @@ class EquityChart:
                     legend_html = _legend_row_html(legend_items)
                     item_title = _symbol_title_html(item_label, self.symbol_info.get(item_label))
                     header = _section_header_html(item_title, controls_html)
-                    body = f'<div class="qc-section-body">{legend_html}{frag}</div>'
+                    readout_html = f'<div class="qc-readout" id="{div_id}-readout" data-qc-readout-kind="price"></div>'
+                    body = f'<div class="qc-section-body">{legend_html}{readout_html}{frag}</div>'
                     item_cards.append(
-                        f'<div class="qc-accordion-item qc-section qc-chart-card"{mode_attr}>{header}{body}</div>'
+                        f'<div class="qc-accordion-item qc-section qc-chart-card{collapsed_class}"{mode_attr}>{header}{body}</div>'
                     )
                 outer_header = _section_header_html(html.escape(label))
                 cards.append(
@@ -2357,7 +3344,7 @@ class EquityChart:
         # past a couple dozen rows). Placed before Configuration/Statistics.
         # Same collapsed-by-default treatment as those -- reference detail,
         # not the main thing a report is opened to look at.
-        orders_header = _section_header_html(html.escape("Orders"))
+        orders_header = _section_header_html(html.escape("Orders"), _ORDERS_REASON_TOGGLE_HTML)
         cards.append(
             f'<div class="card qc-section qc-section--collapsed">{orders_header}'
             f'<div class="qc-section-body">{_orders_table_html(r.trades)}</div></div>'
@@ -2511,6 +3498,18 @@ class EquityChart:
                 ),
                 "entryPrice": t.entry_price,
                 "shares": t.shares,
+                # Raw fields (not just entryPrice/shares above) -- the fixed
+                # readout box below builds its OWN formatting independent of
+                # hover_entry/hover_exit's pre-rendered HTML (which the
+                # floating bubble's marker hovertext still uses, untouched),
+                # so it needs the underlying numbers/strings directly rather
+                # than scraping them back out of already-rendered markup.
+                "entryReason": t.entry_explanation,
+                "exitPrice": t.exit_price,
+                "exitType": t.exit_reason,
+                "exitReason": t.exit_explanation,
+                "pnl": t.pnl,
+                "returnPercent": t.return_percent,
             }
             for t in r.trades
             if t.symbol == symbol
@@ -2564,14 +3563,34 @@ class EquityChart:
         fig = go.Figure()
         strategy_label = _strategy_label(r)
         legend_items: list[tuple[str, str, str]] = [(strategy_label, theme.categorical[0], "line")]
-        _add_line(fig, r.strategy_equity.index, r.strategy_equity, strategy_label, theme.categorical[0])
+        holdings_customdata = _equity_holdings_customdata(r.strategy_equity, r.trades, r.price_by_symbol)
+        _add_line(fig, r.strategy_equity.index, r.strategy_equity, strategy_label, theme.categorical[0],
+                  width=3, customdata=holdings_customdata)
+        # Same "SPY" label match as computeLinesReadout's own S&P chip --
+        # the period candles' customdata (see _equity_period_candles) uses
+        # it for the "vs S&P" comparison in each bucket's summary.
+        spy_benchmark = next((b for b in r.benchmarks if "SPY" in b.label.upper()), None)
+        _add_equity_candles(fig, r.strategy_equity, r.trades, spy_benchmark.equity if spy_benchmark else None, theme)
         for i, bench in enumerate(r.benchmarks, start=1):
             color = theme.categorical[i % len(theme.categorical)]
             _add_line(fig, bench.equity.index, bench.equity, bench.label, color, dash="dot")
             legend_items.append((bench.label, color, "line"))
-        fig.update_layout(**_layout_kwargs(theme))
+        legend_items += _add_equity_action_markers(fig, r.trades, r.strategy_equity, theme)
+        # dragmode/x_fixedrange follow the exact same convention as
+        # _price_figure -- hover mode + real zoom/pan (see the matching
+        # is_equity gate in to_html()), not the press-and-hold-only,
+        # fixed-range treatment Drawdown still uses.
+        fig.update_layout(**_layout_kwargs(theme, dragmode=False))
         fig.update_yaxes(tickprefix="$")
-        _style_axes(fig, theme)
+        _style_axes(fig, theme, x_fixedrange=False)
+        # Same as _price_figure's own candlestick trace -- Plotly auto-
+        # enables its own rangeslider mini-map underneath the chart whenever
+        # ANY candlestick trace exists in the figure, regardless of that
+        # trace's own visibility (all four period candles here start
+        # hidden, see _add_equity_candles, but the rangeslider default
+        # doesn't check that) -- not asked for, and it'd fight/duplicate
+        # our own zoom +/-/reset and drag-to-pan controls.
+        fig.update_xaxes(rangeslider_visible=False)
         return fig, legend_items
 
     def _drawdown_figure(self) -> tuple[go.Figure, list[tuple[str, str, str]]]:
@@ -2643,7 +3662,7 @@ class EquityChart:
         n_rows = len(all_rows)
         table = go.Table(
             header=dict(
-                values=[f"<b>{h}</b>" for h in headers], fill_color=theme.table_header_fill,
+                values=[f"<b>{h}</b>" for h in headers], fill_color=theme.header_bg,
                 font=dict(family=FONT_FAMILY, size=14, color=theme.ink_primary), align="left", height=34,
                 line=dict(color=theme.border, width=0.5),
             ),
@@ -2681,8 +3700,16 @@ def _orders_table_html(trades: list[Trade]) -> str:
         # P&L is only realized at exit -- a Buy alone hasn't made or lost
         # anything yet, so it's blank there and only ever populated on the
         # matching Sell row, same "% then $" order already used in this
-        # chart's own trade tooltips (see hover_exit).
-        rows.append((t.entry_date, t.symbol, "Buy Market", t.entry_price, t.shares, "", ""))
+        # chart's own trade tooltips (see hover_exit). Reason reuses the
+        # SAME entry_explanation/exit_explanation + _trim_explanation
+        # already shown in this chart's own trade-marker tooltips (see
+        # hover_entry/hover_exit below) -- same text, just also surfaced as
+        # its own column here for anyone scanning the blotter rather than
+        # hovering each marker one at a time.
+        rows.append((
+            t.entry_date, t.symbol, "Buy Market", t.entry_price, t.shares, "",
+            _trim_explanation(t.entry_explanation), t.equity_at_entry, "",
+        ))
         if t.exit_date is not None:
             color = "var(--status-good)" if t.pnl >= 0 else "var(--status-critical)"
             sign = "+" if t.pnl >= 0 else "-"
@@ -2692,12 +3719,13 @@ def _orders_table_html(trades: list[Trade]) -> str:
             )
             rows.append((
                 t.exit_date, t.symbol, "Sell Market", t.exit_price, -t.shares,
-                _EXIT_REASON_LABELS.get(t.exit_reason, ""), pnl_html,
+                _EXIT_REASON_LABELS.get(t.exit_reason, ""), _trim_explanation(t.exit_explanation),
+                t.equity_at_exit, pnl_html,
             ))
     rows.sort(key=lambda row: row[0])
 
     body_rows = []
-    for date, symbol, order_type, price, quantity, tag, pnl_html in rows:
+    for date, symbol, order_type, price, quantity, tag, reason, equity, pnl_html in rows:
         side_cls = "qc-orders-buy" if quantity >= 0 else "qc-orders-sell"
         # data-date (not data-page) -- pagination is recomputed in JS from
         # whatever order the rows are CURRENTLY in, since that order changes
@@ -2713,6 +3741,8 @@ def _orders_table_html(trades: list[Trade]) -> str:
             f"<td>{quantity:+,.2f}</td>"
             f"<td>Filled</td>"
             f"<td>{tag}</td>"
+            f'<td class="qc-orders-reason">{reason}</td>'
+            f"<td>${equity:,.2f}</td>"
             f"<td>{pnl_html}</td>"
             "</tr>"
         )
@@ -2727,8 +3757,8 @@ def _orders_table_html(trades: list[Trade]) -> str:
         '<span class="qc-orders-sort-arrow">&#8593;</span></th>'
     )
     headers = date_header + "".join(
-        f"<th>{h}</th>" for h in ["Symbol", "Type", "Price", "Quantity", "Status", "Tag", "P&L"]
-    )
+        f"<th>{h}</th>" for h in ["Symbol", "Type", "Price", "Quantity", "Status", "Tag"]
+    ) + '<th class="qc-orders-reason">Reason</th><th>Equity</th><th>P&amp;L</th>'
     total_pages = max(1, math.ceil(len(rows) / _ORDERS_PAGE_SIZE))
     pager = (
         '<div class="qc-pager">'
@@ -2749,7 +3779,8 @@ def _orders_table_html(trades: list[Trade]) -> str:
 
 def _add_line(fig: go.Figure, x, y, name: str, color: str, width: float = 2, dash: str | None = None,
               fill: str | None = None, fillcolor: str | None = None, value_format: str = ",.2f",
-              row: int | None = None, col: int | None = None) -> None:
+              row: int | None = None, col: int | None = None, customdata: list | None = None,
+              opacity: float | None = None) -> None:
     # hoverinfo="none" suppresses Plotly's own popup but (per Plotly semantics,
     # unlike "skip") still fires plotly_hover with point data -- the press-and-hold
     # tooltip in _INTERACTION_SCRIPT reads that data to build one merged bubble.
@@ -2757,10 +3788,19 @@ def _add_line(fig: go.Figure, x, y, name: str, color: str, width: float = 2, das
     # specific make_subplots row (e.g. an oscillator on its own subplot below price
     # -- see Signals.secondary_indicators) -- every existing call site leaves these
     # at the default None, unchanged (a plain top-level trace add, same as before).
+    # customdata: per-point structured data smuggled through for the readout bar
+    # to read directly (see the Equity strategy line's holdings info in
+    # _equity_figure/computeLinesReadout) -- every other call site leaves it at
+    # the default None, unchanged.
+    # opacity is trace-level (Plotly fades the whole rendered line), not baked
+    # into `color` as an rgba string -- so `line.color` stays the plain solid
+    # hex the readout bar's color dot (and the legend chip) read directly,
+    # while the chart itself still renders faded (see the Equity strategy
+    # line in _equity_figure, the only caller that sets this).
     fig.add_trace(go.Scatter(
         x=x, y=y, mode="lines", name=name, line=dict(color=color, width=width, dash=dash),
-        fill=fill, fillcolor=fillcolor,
-        hoverinfo="none", meta=value_format,
+        fill=fill, fillcolor=fillcolor, opacity=opacity,
+        hoverinfo="none", meta=value_format, customdata=customdata,
     ), row=row, col=col)
 
 
@@ -2768,7 +3808,7 @@ def _key_value_table(rows: list[tuple[str, str]], title: str, theme: Theme) -> g
     table = go.Table(
         columnwidth=[260, 380],
         header=dict(
-            values=[f"<b>{title}</b>", "<b>Value</b>"], fill_color=theme.table_header_fill,
+            values=[f"<b>{title}</b>", "<b>Value</b>"], fill_color=theme.header_bg,
             font=dict(family=FONT_FAMILY, size=14, color=theme.ink_primary), align="left", height=34,
             line=dict(color=theme.border, width=0.5),
         ),
@@ -3092,6 +4132,87 @@ def _sparkline_svg(series: pd.Series, color: str, n_points: int = 48,
     )
 
 
+_PART_SPAN_CLASSES = {
+    "indicator": "qc-allocation-indicator",
+    "symbol": "qc-allocation-symbol",
+    "default": "qc-allocation-default-badge",
+}
+
+
+def _condition_parts_html(parts: list[tuple[str, str]]) -> str:
+    # `parts` is (text, kind) pairs from TacticalAllocationStrategy's own
+    # condition_parts()/pick_parts() (see tactical_allocation.py) -- kind
+    # picks the span class below, "text" (or anything unrecognized) renders
+    # plain. Built from typed parts rather than one preformatted string
+    # specifically so ticker symbols and indicator names never need
+    # regex-guessing apart here -- the strategy layer already knows which
+    # is which.
+    out = []
+    for text, kind in parts:
+        escaped = html.escape(text)
+        cls = _PART_SPAN_CLASSES.get(kind)
+        out.append(f'<span class="{cls}">{escaped}</span>' if cls else escaped)
+    return "".join(out)
+
+
+def _allocation_table_row_html(
+    number: int | None, name: str, condition_parts: list[tuple[str, str]], pick_parts: list[tuple[str, str]],
+) -> str:
+    number_text = str(number) if number is not None else "&#8211;"
+    pick_html = f'<span class="qc-allocation-arrow">&rarr;</span>{_condition_parts_html(pick_parts)}' if pick_parts else ""
+    return (
+        "<tr>"
+        f'<td class="qc-allocation-num">{number_text}</td>'
+        f'<td class="qc-allocation-name">{html.escape(name)}</td>'
+        f"<td>{_condition_parts_html(condition_parts)}</td>"
+        f'<td class="qc-allocation-pick">{pick_html}</td>'
+        "</tr>"
+    )
+
+
+def _allocation_pipeline_html(strategy: TacticalAllocationStrategy) -> str:
+    """A compact rule table -- one row per TacticalAllocationStrategy
+    state, top to bottom in the SAME order the strategy itself evaluates
+    them in every single bar (first match wins, see that class's own
+    docstring). A plain table, not a left-to-right chain of connected
+    boxes: a horizontal "A -> B -> C" layout reads as a journey through
+    TIME (as if the strategy moves from state to state and could move
+    back), which is flatly wrong -- there's no "current state" carried
+    between bars at all, every bar re-evaluates this exact list from the
+    top again. The caption below says so explicitly since a table's own
+    row order doesn't make that on its own.
+
+    Built entirely from the strategy's own parsed _states (via
+    condition_parts()/pick_parts(), see tactical_allocation.py) -- never
+    hand-typed -- so it can never drift out of sync with what the config
+    actually does. Exactly one row gets an explicit "DEFAULT" tag: either
+    the last configured state, if it has no `when` at all (an unconditional
+    catch-all), or an appended "cash" row if even the last configured state
+    can still fail to match -- there is ALWAYS exactly one true default,
+    this makes it impossible to miss."""
+    rows = [
+        _allocation_table_row_html(i, s.name, s.condition_parts(), s.pick_parts())
+        for i, s in enumerate(strategy._states, start=1)
+    ]
+    if not strategy._states[-1].is_fallback:
+        rows.append(
+            _allocation_table_row_html(
+                None, "cash", [("DEFAULT", "default"), (" -- no earlier row matched", "text")], [],
+            )
+        )
+    caption = (
+        '<div class="qc-allocation-caption">Evaluated fresh every bar, top to bottom -- the FIRST matching '
+        "row wins. This is a priority checklist, not a sequence over time: nothing here is a "
+        "&#8220;current state&#8221; carried from the previous bar.</div>"
+    )
+    table = (
+        '<table class="qc-allocation-table"><thead><tr>'
+        '<th></th><th>State</th><th>Condition</th><th>Then</th>'
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+    )
+    return f'<div class="qc-allocation-pipeline">{table}{caption}</div>'
+
+
 def _header_card_html(r: BacktestResult) -> str:
     # The logo sits outside the card (see .header-wrap/.header-logo CSS) --
     # a masthead-style wordmark above the report, not tucked inside its
@@ -3107,23 +4228,44 @@ def _header_card_html(r: BacktestResult) -> str:
     sharpe_text = "N/A" if math.isnan(metrics.sharpe) else f"{metrics.sharpe:.2f}"
     pills = "".join(_symbol_pill_html(s) for s in r.symbols)
 
-    # The same-universe Buy & Hold is opt-in now (BUY_AND_HOLD_BENCHMARK),
-    # not unconditional -- found by MEANING (Benchmark.is_same_universe),
-    # not by assuming it sits at benchmarks[0], since it might not be
-    # present at all, and even when it is, list order isn't guaranteed.
+    # Same-universe Buy & Hold ("hold every traded symbol equally") is a
+    # meaningful comparison for a strategy that trades ONE (or a small,
+    # genuinely co-held) symbol -- it's the classic "was the active timing
+    # worth it" question. It stops being meaningful once the strategy only
+    # ever holds a SUBSET of a larger candidate list at a time (a rotation
+    # strategy, e.g. TacticalAllocationStrategy's 10-symbol candidate pool,
+    # or ComposerHolyGrailStrategy's 6) -- "buy and hold TECL+SOXL+SPXL+
+    # LABU+UVXY+QQQ+KMLM+SVIX+SQQQ+TLT all at once forever" isn't a
+    # portfolio anyone would actually hold (several of those decay to
+    # ~zero if just held), so it's a misleading headline number. For any
+    # multi-symbol result, prefer the first EXTERNAL passive benchmark the
+    # config actually asked for (e.g. SPY) instead -- "did this beat the
+    # market" is the comparison that's actually meaningful there. Single-
+    # symbol results keep the original same-universe behavior unchanged.
     same_universe_bench = next((b for b in r.benchmarks if b.is_same_universe), None)
-    if same_universe_bench is not None:
-        beat_benchmark = metrics.total_return >= same_universe_bench.metrics.total_return
+    external_bench = next(
+        (b for b in r.benchmarks if not b.is_same_universe and b.mode == "buy-and-hold"), None
+    )
+    primary_bench = external_bench if (len(r.symbols) > 1 and external_bench is not None) else same_universe_bench
+
+    if primary_bench is not None:
+        beat_benchmark = metrics.total_return >= primary_bench.metrics.total_return
         vs_arrow = "▲" if beat_benchmark else "▼"
         vs_color = "var(--status-good)" if beat_benchmark else "var(--status-serious)"
         vs_wash = "var(--status-good-wash)" if beat_benchmark else "var(--status-serious-wash)"
+        # same_universe_bench keeps the original unlabeled "vs Buy & Hold"
+        # wording (unambiguous -- it's always the traded symbols
+        # themselves); an external benchmark names what it actually is
+        # (label is "<symbols>: Buy & Hold", e.g. "SPY: Buy & Hold") since
+        # "vs Buy & Hold" alone would no longer say WHAT was held.
+        vs_label = "Buy &amp; Hold" if primary_bench is same_universe_bench else html.escape(primary_bench.label.split(":")[0])
         # Same "no pill/chip for what's not configured" convention as every
         # other optional header element (see e.g. the Entry Stop pill) --
-        # no chip at all, not an empty/greyed placeholder, when Buy & Hold
-        # wasn't requested as a benchmark for this run.
+        # no chip at all, not an empty/greyed placeholder, when no suitable
+        # benchmark was requested for this run.
         vs_chip_html = (
             f'<span class="header-vs-chip" style="color:{vs_color};background:{vs_wash}">'
-            f"{vs_arrow} vs Buy &amp; Hold {same_universe_bench.metrics.total_return:+.1%}</span>"
+            f"{vs_arrow} vs {vs_label} {primary_bench.metrics.total_return:+.1%}</span>"
         )
     else:
         vs_chip_html = ""
@@ -3220,6 +4362,261 @@ _CLOSE_PAREN_RE = re.compile(r"\s*\(close=[\d.]+\)")
 
 def _trim_explanation(explanation: str) -> str:
     return _CLOSE_PAREN_RE.sub("", _SMA_VALUE_RE.sub(r"\1", explanation))
+
+
+def _equity_holdings_customdata(
+    equity: pd.Series, trades: list[Trade], price_by_symbol: dict[str, pd.Series]
+) -> list[dict]:
+    """Per-date 'what's currently held, and its unrealized P&L' -- one entry
+    per bar in `equity` (aligned 1:1, in order), smuggled onto the Strategy
+    line's own `customdata` (see _equity_figure) so the readout bar's line 2
+    has something to fall back to on a bar with no buy/sell of its own (see
+    renderLinesReadout): still says something real ('Holding TQQQ +5.2%'),
+    not just 'nothing happened here.' Deliberately excludes the entry/exit
+    dates themselves -- those days already get their own Bought/Sold line
+    from the Action marker, so a position's holding range only covers the
+    days strictly BETWEEN entry and exit (or through the last bar, for a
+    trade still open at report end)."""
+    holdings_by_date: dict[pd.Timestamp, list[dict]] = {date: [] for date in equity.index}
+    for t in trades:
+        price_series = price_by_symbol.get(t.symbol)
+        if price_series is None:
+            continue
+        mask = (
+            equity.index > t.entry_date
+            if t.exit_date is None
+            else (equity.index > t.entry_date) & (equity.index < t.exit_date)
+        )
+        for date in equity.index[mask]:
+            if date not in price_series.index:
+                continue
+            current_price = price_series.loc[date]
+            holdings_by_date[date].append({
+                "symbol": t.symbol,
+                "unrealizedPercent": (current_price - t.entry_price) / t.entry_price * 100,
+                "unrealizedDollar": (current_price - t.entry_price) * t.shares,
+            })
+    return [{"holdings": holdings_by_date[date]} for date in equity.index]
+
+
+def _equity_hover_event(date: pd.Timestamp, sells: list[Trade], buys: list[Trade],
+                         equity_value: float) -> str:
+    """One combined tooltip for everything that happened on this date, across
+    every symbol -- a rotation (sell old, buy new, same day) reads as ONE
+    marker/hover with both halves of the story, not two separate markers a
+    reader has to hold in their head at once. Sells first (the 'why room was
+    freed up'), then buys (the 'what took its place'), then the resulting
+    equity level -- narrative order, not alphabetical or trade-id order."""
+    header = f'<div class="qc-tooltip-trade-header">{date:%b %d, %Y}</div>'
+    lines = []
+    for t in sells:
+        color = "var(--status-good)" if t.return_percent >= 0 else "var(--status-critical)"
+        sign = "+" if t.pnl >= 0 else "-"
+        lines.append(
+            f'<b>Sold {t.symbol}</b> &middot; {t.shares:,.2f} shares @ ${t.exit_price:.2f}<br>'
+            f'<b style="color:{color}">{t.return_percent:+.1f}%</b> &nbsp; '
+            f'<b style="color:{color}">{sign}${abs(t.pnl):,.2f}</b><br>'
+            f'<span class="qc-tooltip-wrap">{_trim_explanation(t.exit_explanation)}</span>'
+        )
+    for t in buys:
+        lines.append(
+            f'<b>Bought {t.symbol}</b> &middot; {t.shares:,.2f} shares @ ${t.entry_price:.2f}<br>'
+            f'<span class="qc-tooltip-wrap">{_trim_explanation(t.entry_explanation)}</span>'
+        )
+    lines.append(f'<b>Equity</b> ${equity_value:,.2f}')
+    return header + "<br>".join(lines)
+
+
+def _add_equity_action_markers(fig: go.Figure, trades: list[Trade], equity: pd.Series,
+                                theme: Theme) -> list[tuple[str, str, str]]:
+    """One circle per DATE that had any action (entry and/or exit, across
+    every symbol) on the blended Equity curve -- not one marker per trade
+    leg, so a same-day rotation (sell old symbol, buy new one) shows as a
+    single marker carrying both halves of the story (see
+    _equity_hover_event) instead of two overlapping arrows a reader has to
+    piece together themselves. Positioned at that date's actual equity
+    value, since there's no per-symbol price axis here to place it against.
+    Colored by what kind of day it was: pure buy, pure sell, or a same-day
+    rotation of both -- the specific symbols/prices/reasons are all in the
+    hover text, not encoded in color (which would need one color per symbol
+    across a potentially wide traded universe)."""
+    if not trades:
+        return []
+    events: dict[pd.Timestamp, dict[str, list[Trade]]] = {}
+    for t in trades:
+        events.setdefault(t.entry_date, {"buys": [], "sells": []})["buys"].append(t)
+        if t.exit_date is not None:
+            events.setdefault(t.exit_date, {"buys": [], "sells": []})["sells"].append(t)
+
+    rotation_color = theme.status_serious
+    xs, ys, colors, hovertext, customdata = [], [], [], [], []
+    has_buy_only = has_sell_only = has_rotation = False
+    for date in sorted(events):
+        buys, sells = events[date]["buys"], events[date]["sells"]
+        if buys and sells:
+            color, has_rotation = rotation_color, True
+        elif buys:
+            color, has_buy_only = theme.buy_color, True
+        else:
+            color, has_sell_only = theme.sell_color, True
+        value = equity.loc[date]
+        xs.append(date)
+        ys.append(value)
+        colors.append(color)
+        hovertext.append(_equity_hover_event(date, sells, buys, value))
+        # Raw fields (not the pre-rendered hovertext string above) -- the
+        # readout bar (see computeLinesReadout/renderLinesReadout in
+        # _INTERACTION_SCRIPT) reads this directly to build its OWN compact
+        # one-line summary, the same "don't scrape it back out of hovertext
+        # markup" split the Price chart's readout already uses against
+        # hover_entry/hover_exit (see meta.trades in _price_figure).
+        customdata.append({
+            "sells": [
+                {"symbol": t.symbol, "shares": t.shares, "price": t.exit_price,
+                 "returnPercent": t.return_percent, "pnl": t.pnl}
+                for t in sells
+            ],
+            "buys": [
+                {"symbol": t.symbol, "shares": t.shares, "price": t.entry_price}
+                for t in buys
+            ],
+        })
+
+    fig.add_trace(go.Scatter(
+        x=xs, y=ys, mode="markers", name="Action",
+        marker=dict(symbol="circle", size=9, color=colors, line=dict(width=1, color=theme.surface)),
+        hovertext=hovertext, hoverinfo="none", customdata=customdata,
+    ))
+    legend_items: list[tuple[str, str, str]] = []
+    if has_buy_only:
+        legend_items.append(("Buy", theme.buy_color, "circle"))
+    if has_sell_only:
+        legend_items.append(("Sell", theme.sell_color, "circle"))
+    if has_rotation:
+        legend_items.append(("Rotation", rotation_color, "circle"))
+    return legend_items
+
+
+_EQUITY_CANDLE_PERIODS: list[tuple[str, str]] = [
+    ("D", "daily"), ("W", "weekly"), ("M", "monthly"), ("Y", "yearly"),
+]
+
+
+def _equity_period_candles(
+    equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, period: str
+) -> tuple[list, list, list, list, list, list[dict]]:
+    """One OHLC bucket of the Equity curve per calendar day/week/month/year
+    (`period` is one of "D"/"W"/"M"/"Y") -- real open/high/low/close of the
+    curve's own daily values for W/M/Y (open = that bucket's first daily
+    value, close = its last, high/low = the daily max/min in between), not
+    a decorative or normalized height. "D" is a special case: there's only
+    ONE daily equity value per day (no intraday data at all), so a day
+    candle can't have a real wick -- open is simply the PRIOR day's close,
+    and high/low collapse to whichever of open/close is bigger/smaller. An
+    honest reflection of what the data actually has, not a bug -- Week/
+    Month/Year candles above it in granularity get real wicks.
+
+    Each bucket's own entry in the returned `customdata` list is the
+    period-summary the readout bar shows on hover in Candles view (see
+    computeCandlesReadout/renderCandlesReadout in _INTERACTION_SCRIPT):
+    that bucket's own return (%, $), the SPY benchmark's return over the
+    IDENTICAL window (None if no SPY benchmark is configured), and how the
+    trades that CLOSED during the bucket did (count, win/loss split,
+    best/worst by return%)."""
+    spy = spy_equity.reindex(equity.index) if spy_equity is not None else None
+
+    if period == "D":
+        dates = list(equity.index)
+        opens_s = equity.shift(1)
+        opens_s.iloc[0] = equity.iloc[0]
+        opens, closes = opens_s.tolist(), equity.tolist()
+        highs = [max(o, c) for o, c in zip(opens, closes)]
+        lows = [min(o, c) for o, c in zip(opens, closes)]
+        starts, ends = dates, dates
+        if spy is not None:
+            spy_opens_s = spy.shift(1)
+            spy_opens_s.iloc[0] = spy.iloc[0]
+            spy_open_by_end = dict(zip(dates, spy_opens_s.tolist()))
+            spy_close_by_end = dict(zip(dates, spy.tolist()))
+        else:
+            spy_open_by_end = spy_close_by_end = {}
+    else:
+        # A calendar bucket is unambiguous regardless of timezone (a
+        # UTC-midnight daily bar's own week/month/year never shifts) --
+        # tz_localize(None) here just silences pandas' to_period() tz-drop
+        # warning, it doesn't change which bucket any bar lands in.
+        period_key = equity.index.tz_localize(None).to_period(period)
+        grouped = list(equity.groupby(period_key))
+        dates = [g.index[-1] for _, g in grouped]
+        starts = [g.index[0] for _, g in grouped]
+        ends = [g.index[-1] for _, g in grouped]
+        opens = [g.iloc[0] for _, g in grouped]
+        highs = [g.max() for _, g in grouped]
+        lows = [g.min() for _, g in grouped]
+        closes = [g.iloc[-1] for _, g in grouped]
+        if spy is not None:
+            # Grouped with the SAME period_key (computed from `equity`'s own
+            # index) so SPY's buckets land on exactly the same boundaries as
+            # the strategy's, whatever SPY's own quiet days happen to be.
+            # dict(list(...)), not dict(...) directly -- pandas' GroupBy
+            # object triggers dict()'s mapping-protocol path rather than its
+            # pairs-iterable path when passed to it bare (confirmed: raises
+            # "'PeriodIndex' object is not callable" on this pandas
+            # version), so it has to be forced through plain iteration first.
+            spy_grouped = dict(list(spy.groupby(period_key)))
+            spy_open_by_end = {end: spy_grouped[key].iloc[0] for end, (key, _) in zip(ends, grouped)}
+            spy_close_by_end = {end: spy_grouped[key].iloc[-1] for end, (key, _) in zip(ends, grouped)}
+        else:
+            spy_open_by_end = spy_close_by_end = {}
+
+    customdata = []
+    for start, end, o, c in zip(starts, ends, opens, closes):
+        period_trades = [t for t in trades if t.exit_date is not None and start <= t.exit_date <= end]
+        wins = [t for t in period_trades if t.return_percent >= 0]
+        losses = [t for t in period_trades if t.return_percent < 0]
+        best = max(period_trades, key=lambda t: t.return_percent, default=None)
+        worst = min(period_trades, key=lambda t: t.return_percent, default=None)
+        benchmark_percent = None
+        b_open, b_close = spy_open_by_end.get(end), spy_close_by_end.get(end)
+        if pd.notna(b_open) and pd.notna(b_close) and b_open:
+            benchmark_percent = (b_close - b_open) / b_open * 100
+        customdata.append({
+            "returnPercent": (c - o) / o * 100,
+            "returnDollar": c - o,
+            "benchmarkPercent": benchmark_percent,
+            "tradeCount": len(period_trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "best": {"symbol": best.symbol, "returnPercent": best.return_percent} if best else None,
+            "worst": {"symbol": worst.symbol, "returnPercent": worst.return_percent} if worst else None,
+        })
+    return dates, opens, highs, lows, closes, customdata
+
+
+def _add_equity_candles(
+    fig: go.Figure, equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, theme: Theme
+) -> None:
+    """Adds all four Day/Week/Month/Year candlestick traces (see
+    _equity_period_candles), every one hidden by default -- the Candles
+    view's period selector (_EQUITY_PERIOD_TOGGLE_HTML, wired in
+    _INTERACTION_SCRIPT) flips exactly one visible at a time, and the
+    Lines/Candles toggle hides all four together when Lines is selected.
+    Building all four up front (rather than recomputing on period-switch)
+    keeps every switch a plain Plotly.restyle visibility flip, same as
+    every other toggle on this page -- no server round-trip, no re-render.
+    No hovertext of its own (hoverinfo="none") -- the readout bar (not the
+    floating bubble) is what shows the period summary, reading each
+    trace's own `customdata` directly (see computeCandlesReadout)."""
+    if len(equity) < 1:
+        return
+    for period, label in _EQUITY_CANDLE_PERIODS:
+        dates, opens, highs, lows, closes, customdata = _equity_period_candles(equity, trades, spy_equity, period)
+        fig.add_trace(go.Candlestick(
+            x=dates, open=opens, high=highs, low=lows, close=closes, customdata=customdata,
+            name=f"Equity ({label})", visible=False, hoverinfo="none",
+            increasing=dict(line=dict(color=theme.status_good), fillcolor=theme.status_good),
+            decreasing=dict(line=dict(color=theme.status_critical), fillcolor=theme.status_critical),
+        ))
 
 
 def _trade_summary(t: Trade | None) -> str:
@@ -3352,8 +4749,12 @@ def _add_trade_markers(
             # "markers" in trace.mode) and its marker.symbol lookup still
             # find this trace; the actual visual signal is just the bold
             # "i" text below, which reads much cleaner on the chart than a
-            # solid filled circle.
-            marker=dict(symbol="circle", size=13, opacity=0),
+            # solid filled circle. "circle-open" specifically (not plain
+            # "circle") so its glyph-dict key stays free for a plain "circle"
+            # marker to fall through to the tooltip's generic "●" default --
+            # see the Equity chart's own Action marker (_add_equity_action_markers),
+            # which wants exactly that plain dot, not this "i" glyph.
+            marker=dict(symbol="circle-open", size=13, opacity=0),
             text=["<b>i</b>" for _ in milestone_events],
             textposition="middle center",
             textfont=dict(color=theme.categorical[4], size=13, family=FONT_FAMILY),

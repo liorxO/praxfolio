@@ -271,6 +271,18 @@ class IndicatorRequirement:
     # IndicatorThresholdStrategy's chart-series/reference-line building
     # (see its own _flatten calls) -- never trigger/warmup/pill logic.
 
+    symbol: str | None = None
+    # Which universe symbol this requirement's indicator is computed against.
+    # Unused by IndicatorThresholdStrategy (always None there) -- it only
+    # ever has one traded symbol and passes that symbol's own `bars`
+    # straight into trigger()/describe()/chart_series() itself, ignoring
+    # this field entirely. TacticalAllocationStrategy is what actually reads
+    # it (see tactical_allocation.py's prepare_universe): an allocation
+    # state's `when` clause needs to pin an indicator to one specific reference symbol
+    # (e.g. "SPY below its own SMA(200)") independent of which candidate
+    # symbol is currently being scored, since there IS no single "current"
+    # symbol the way IndicatorThresholdStrategy has one.
+
     def __post_init__(self) -> None:
         if self.indicator not in _INDICATORS:
             raise ValueError(f"Unknown indicator '{self.indicator}'. Valid: {', '.join(sorted(_INDICATORS))}")
