@@ -212,6 +212,14 @@ def _theme_css_vars(theme: Theme) -> dict[str, str]:
         # line at a glance, never mistaken for the stop line it sits
         # alongside.
         "entry-line-color": _with_alpha(theme.ink_secondary, 0.55),
+        # Press-and-hold-on-a-Buy/Sell-marker trade connector (see
+        # .qc-trade-link): the dotted diagonal joining that trade's entry
+        # price to its exit price, tinted by which way the trade actually
+        # went. Softened off the flat status colors the badges/tooltip use --
+        # it's drawn ACROSS live chart content (candles, indicator lines),
+        # not onto a label's own solid background.
+        "trade-link-good": _with_alpha(theme.status_good, 0.8),
+        "trade-link-bad": _with_alpha(theme.status_critical, 0.8),
     }
 
 
@@ -250,6 +258,82 @@ _ZOOM_CONTROLS_HTML = (
     '<div class="qc-zoom-controls">'
     '<span class="qc-zoom-btn" data-zoom-action="in" title="Zoom in">+</span>'
     '<span class="qc-zoom-btn" data-zoom-action="out" title="Zoom out">−</span>'
+    '<span class="qc-zoom-btn" data-zoom-action="reset" title="Reset zoom">Reset</span>'
+    "</div>"
+)
+
+# Jump-to-date control, on EVERY chart card (Price per symbol, Equity,
+# Drawdown). The Year/Month/Day selects are left empty here and filled in at
+# load time from the data's own bounds (see initDateJump in
+# _INTERACTION_SCRIPT) -- the year list, and which months/days within an
+# edge year actually exist, are properties of the loaded series, not of this
+# static shell. Everything inside is class-addressed, never id-addressed: a
+# multi-symbol Price section repeats this exact markup once per accordion
+# item, so ids would collide.
+#
+# "All months"/"All days" are what make one picker cover a whole year, a
+# whole month, or a single day without three separate controls -- the
+# adaptive part. Presets sit below a divider since they bypass the selects
+# entirely.
+def _calendar_svg(size: int) -> str:
+    return (
+        f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<rect x="3" y="5" width="18" height="16" rx="2.5"></rect>'
+        '<path d="M3 10h18M8 3v4M16 3v4"></path>'
+        "</svg>"
+    )
+
+
+# The picker's innards, shared verbatim by the per-chart control and the
+# global one below -- same markup, same wiring, only the TARGET differs (see
+# jumpTargetFor in _INTERACTION_SCRIPT): a header control moves its own chart,
+# the global one moves every chart on the page.
+_DATE_JUMP_POPOVER_HTML = (
+    '<div class="qc-datejump-popover">'
+    '<div class="qc-datejump-title">Jump to</div>'
+    '<div class="qc-datejump-row"><label>Year</label><select class="qc-datejump-year"></select></div>'
+    '<div class="qc-datejump-row"><label>Month</label><select class="qc-datejump-month"></select></div>'
+    '<div class="qc-datejump-row"><label>Day</label><select class="qc-datejump-day"></select></div>'
+    '<div class="qc-datejump-presets">'
+    '<span class="qc-datejump-preset" data-preset="ytd">YTD</span>'
+    '<span class="qc-datejump-preset" data-preset="1">1Y</span>'
+    '<span class="qc-datejump-preset" data-preset="3">3Y</span>'
+    '<span class="qc-datejump-preset" data-preset="5">5Y</span>'
+    '<span class="qc-datejump-preset" data-preset="max">Max</span>'
+    "</div>"
+    '<span class="qc-datejump-go">Go</span>'
+    "</div>"
+)
+_DATE_JUMP_HTML = (
+    '<div class="qc-datejump">'
+    f'<span class="qc-datejump-btn" title="Jump this chart to a date, month or year">{_calendar_svg(15)}</span>'
+    f"{_DATE_JUMP_POPOVER_HTML}</div>"
+)
+
+# The page-level twin of the control above, docked bottom-left directly over
+# the settings gear (a page-wide action belongs with the page's other
+# page-wide control, not repeated in every card header). Its own Reset sits
+# beside it and stays hidden until a global jump has actually been applied --
+# see showGlobalReset; a per-chart jump or a plain zoom leaves it alone, since
+# those already have their card's own Reset to undo them.
+_GLOBAL_DATE_JUMP_HTML = (
+    '<div class="qc-datejump qc-datejump--global" id="qc-global-datejump">'
+    '<span class="qc-datejump-btn qc-global-btn" id="qc-global-datejump-btn" '
+    f'title="Jump every chart to a date, month or year">{_calendar_svg(19)}</span>'
+    f"{_DATE_JUMP_POPOVER_HTML}</div>"
+    '<span class="qc-global-reset" id="qc-global-reset" '
+    'title="Return every chart to its full range">Reset</span>'
+)
+
+# Reset-only variant of the controls above, for the Drawdown card: it never
+# had zoom +/- (no drag-to-zoom there), but a jump -- global or its own
+# header calendar -- can now move its x-range like any other chart, so it
+# needs the same one-press way back to the full view. Shares .qc-zoom-btn's
+# class (and therefore its existing click handler and its hide-when-collapsed
+# rule) rather than repeating either.
+_RESET_ONLY_HTML = (
+    '<div class="qc-zoom-controls">'
     '<span class="qc-zoom-btn" data-zoom-action="reset" title="Reset zoom">Reset</span>'
     "</div>"
 )
@@ -338,6 +422,7 @@ def _section_header_html(title_html: str, controls_html: str = "") -> str:
     )
 
 _METRICS_ROWS = [
+    ("Total Contributed", "total_contributed", lambda v: f"${v:,.2f}"),
     ("Total Return", "total_return", lambda v: f"{v:+.2%}"),
     ("CAGR", "cagr", lambda v: f"{v:+.2%}"),
     ("Sharpe Ratio", "sharpe", lambda v: f"{v:.2f}"),
@@ -375,6 +460,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
+<!-- Without this, mobile Safari assumes the ~980px desktop viewport this
+     page was designed against and scales the whole rendered result down to
+     fit the physical screen (~390pt on a phone), shrinking every axis label
+     and table cell to roughly 40% size rather than reflowing anything. The
+     @media block at the end of <style> is what actually spends the real
+     pixels this unlocks. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>{title}</title>
 <style>
 {theme_css}
@@ -636,6 +728,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
      and zoom state is untouched by this (still applies once re-expanded),
      only their visibility changes. */
   .qc-section--collapsed .qc-zoom-controls,
+  .qc-section--collapsed .qc-datejump,
   .qc-section--collapsed .qc-view-toggle,
   .qc-section--collapsed .qc-orders-reason-toggle {{
     display: none;
@@ -761,6 +854,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     font-variant-numeric: tabular-nums;
     line-height: 1;
   }}
+  .header-perf-no-contrib {{ font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }}
   .header-perf-secondary {{ font-size: 13px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }}
   .header-perf-secondary b {{ color: var(--ink-primary); font-weight: 600; }}
   .header-vs-chip {{
@@ -977,10 +1071,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   }}
   .qc-readout[data-qc-readout-kind="price"] {{ height: 62px; }}
   .qc-readout[data-qc-readout-kind="lines"] {{ height: 34px; }}
-  /* Equity only (see readout_kind in to_html()) -- a second line for the
-     Action marker's sold/bought summary, same fixed 2-line height as
-     "price"'s own OHLC + event rows. */
-  .qc-readout[data-qc-readout-kind="lines-event"] {{ height: 62px; }}
+  /* Equity only (see readout_kind in to_html()) -- one line for a Sold leg
+     and a second for a Bought leg (see renderLinesReadout), each carrying
+     its own reason text (Trade.entry_explanation/exit_explanation) inline --
+     same fixed 3-line height as "candles-summary" below, so switching
+     between a same-day rotation and a quiet holding bar never jitters the
+     box. */
+  .qc-readout[data-qc-readout-kind="lines-event"] {{ height: 90px; }}
   /* Equity's Candles view (see the equityViewToggle click handler in
      _INTERACTION_SCRIPT, which swaps this attribute at toggle time, not
      build time) -- 3 lines (equity total + return, vs-benchmark + trade
@@ -1007,10 +1104,10 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
      computed once per chart in attach() (see sizeReadoutNumWidths), sized
      to THIS symbol's own actual price range, not a generic worst case --
      denser for a $5 ETF than a $700 one. */
-  .qc-ro-date {{ font-weight: 700; color: var(--ink-primary); flex: none; display: inline-block; width: 64px; font-variant-numeric: tabular-nums; }}
+  .qc-ro-date {{ font-weight: 700; color: var(--ink-primary); flex: none; display: inline-block; width: 92px; font-variant-numeric: tabular-nums; }}
   .qc-ro-ohlc {{ color: var(--ink-secondary); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }}
   .qc-ro-ohlc b {{ color: var(--ink-primary); font-weight: 700; }}
-  .qc-ro-num {{ display: inline-block; width: var(--qc-num-w, 5ch); text-align: right; margin-right: 7px; }}
+  .qc-ro-num {{ display: inline-block; width: var(--qc-num-w, 5ch); text-align: left; margin-right: 7px; }}
   .qc-ro-daydot {{ display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 2px; flex: none; }}
   .qc-ro-ind {{ color: var(--ink-muted); flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }}
   .qc-ro-ind b {{ color: var(--ink-secondary); font-weight: 700; }}
@@ -1140,7 +1237,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
   .qc-settings-popover {{
     position: fixed;
     left: 24px;
-    bottom: 78px;
+    /* Clears BOTH bottom-left buttons (the gear at 24 and the global jump
+       button stacked above it at 76), not just the gear it belongs to. */
+    bottom: 130px;
     z-index: 10000;
     display: none;
     background: var(--surface);
@@ -1204,7 +1303,343 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
      off; the bubble's own on/off instead gates its JS at render() time,
      since its visibility was already fully JS-driven (never just CSS)
      before this setting existed. */
+  /* Press-and-hold-on-a-trade-marker connector. ONE viewport-sized fixed SVG
+     for the whole page, not one per chart -- same "single shared overlay
+     element, moved onto whichever chart currently owns the cursor" pattern
+     every other overlay here already uses (.qc-crosshair, .qc-stopline, ...).
+     Both this and the percentage pill fade rather than snap: they appear
+     mid-gesture over content the reader is already looking at, where an
+     instant hard-edged appearance reads as a flicker. They're also never
+     display:none'd -- staying in the layout at opacity 0 is what lets the
+     fade run in BOTH directions (pointer-events:none keeps them inert). */
+  .qc-trade-overlay {{
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 9997;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.14s ease-out;
+  }}
+  .qc-trade-link {{
+    fill: none;
+    stroke-width: 1.6px;
+    stroke-linecap: round;
+    /* Cut dots, not a solid rule -- a continuous line reads as one more
+       indicator plotted on the chart, rather than a transient measurement
+       between two events. */
+    stroke-dasharray: 2 6;
+  }}
+  .qc-trade-guide {{
+    fill: none;
+    stroke: var(--entry-line-color);
+    stroke-width: 1px;
+    stroke-linecap: round;
+    stroke-dasharray: 1 5;
+  }}
+  .qc-trade-dot {{ stroke: var(--surface); stroke-width: 1.5px; }}
+  .qc-trade-pill {{
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.14s ease-out;
+    color: var(--surface);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+    box-shadow: var(--shadow);
+  }}
+  /* Jump-to-date control (see _DATE_JUMP_HTML): a calendar button in the card
+     header opening a popover of Year/Month/Day selects. position:absolute
+     against its own wrapper rather than fixed like the page-level settings
+     popover -- there's one of these per chart card, and each has to stay
+     glued to the button that opened it. .card sets no overflow, so hanging
+     below the header row is fine. */
+  .qc-datejump {{ position: relative; display: inline-flex; }}
+  .qc-datejump-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    background: var(--wash-1);
+    border: 1px solid var(--wash-2);
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-datejump-btn:hover {{ background: var(--wash-2); color: var(--ink-primary); }}
+  .qc-datejump--open .qc-datejump-btn {{ background: var(--wash-4); color: var(--ink-primary); }}
+  /* Deliberately plain: opaque fill, one flat border, small square corners,
+     no drop shadow and no translucent wash fills anywhere inside. It's a
+     small form, and a form reads better as a plain panel than as a floating
+     translucent card. The border is a step stronger than the surrounding
+     chrome uses (wash-4, not wash-3) because it is now the ONLY thing
+     separating the panel from the chart underneath it. */
+  .qc-datejump-popover {{
+    position: absolute;
+    right: 0;
+    top: 38px;
+    z-index: 10000;
+    display: none;
+    /* Sized so all five preset buttons fit on ONE row -- at a narrower width
+       "Max" wrapped alone onto a second line, which read like a separate
+       control rather than the last of a set. */
+    width: 232px;
+    background: var(--surface);
+    border: 1px solid var(--wash-4);
+    border-radius: 6px;
+    padding: 12px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    cursor: default;
+  }}
+  .qc-datejump--open .qc-datejump-popover {{ display: block; }}
+  .qc-datejump-title {{
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    margin-bottom: 10px;
+  }}
+  .qc-datejump-row {{ display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }}
+  .qc-datejump-row label {{ flex: none; width: 42px; font-size: 12px; color: var(--ink-secondary); }}
+  .qc-datejump-row select {{
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--wash-4);
+    background: var(--surface);
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }}
+  .qc-datejump-row select:disabled {{ color: var(--ink-muted); cursor: default; }}
+  .qc-datejump-presets {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 12px 0 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--wash-2);
+  }}
+  .qc-datejump-preset {{
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px solid var(--wash-4);
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-datejump-preset:hover {{ background: var(--wash-2); color: var(--ink-primary); }}
+  .qc-datejump-go {{
+    display: block;
+    text-align: center;
+    height: 28px;
+    line-height: 28px;
+    border-radius: 4px;
+    background: var(--ink-primary);
+    color: var(--surface);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-datejump-go:hover {{ opacity: 0.88; }}
+  /* Page-level jump control, stacked directly above the settings gear and
+     sized/styled to match it exactly -- the two are the page's only two
+     always-on-screen controls, so they read as one pair rather than as two
+     unrelated floating buttons. Its popover opens UPWARD (bottom, not top)
+     since there is no room below it. */
+  .qc-datejump--global {{
+    position: fixed;
+    left: 24px;
+    bottom: 76px;
+    z-index: 10000;
+  }}
+  .qc-global-btn {{
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 1px solid var(--wash-3);
+    box-shadow: var(--shadow);
+  }}
+  .qc-global-btn:hover {{ background: var(--surface); color: var(--ink-primary); }}
+  .qc-datejump--global.qc-datejump--open .qc-global-btn {{
+    background: var(--wash-2);
+    color: var(--ink-primary);
+  }}
+  .qc-datejump--global .qc-datejump-popover {{
+    right: auto;
+    left: 0;
+    top: auto;
+    bottom: 52px;
+  }}
+  /* Hidden until a GLOBAL jump has been applied (see showGlobalReset) -- a
+     per-chart jump or a plain zoom is undone by that card's own Reset, so
+     summoning a page-level one for those would be offering a second answer
+     to a question already answered. */
+  .qc-global-reset {{
+    position: fixed;
+    left: 76px;
+    bottom: 76px;
+    z-index: 10000;
+    display: none;
+    align-items: center;
+    height: 44px;
+    padding: 0 16px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--wash-3);
+    box-shadow: var(--shadow);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 13px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }}
+  .qc-global-reset--visible {{ display: flex; }}
+  .qc-global-reset:hover {{ color: var(--ink-primary); background: var(--wash-1); }}
   .qc-hide-readout .qc-readout {{ display: none; }}
+
+  /* ---- Narrow viewports (phone / small tablet) -------------------------
+     Everything above is sized for a 1188px card with room to spare. The
+     charts themselves already cope at any width (_CHART_CONFIG sets
+     responsive:true, and only their HEIGHT is fixed in the figures), so
+     what actually breaks below ~820px is the chrome around them: rows
+     built to sit side by side, padding measured against a wide card, and
+     a nowrap orders table with seven columns. Each rule below is one of
+     those, not a general shrink. */
+  @media (max-width: 820px) {{
+    body {{
+      /* The 88px top gutter exists to clear .header-logo, which is
+         absolutely positioned above the header card -- it shrinks with the
+         logo below rather than on its own. Side padding drops to a thin
+         margin so the card keeps as much of a narrow screen as it can. */
+      padding: 58px 10px 40px 10px;
+    }}
+    .card {{ padding: 16px 14px; border-radius: 16px; }}
+    .card.qc-section--collapsed {{ padding-top: 12px; padding-bottom: 12px; }}
+    .header-card {{ padding: 18px 16px 30px; }}
+    .header-logo {{ height: 26px; margin-bottom: 12px; }}
+    /* .header-performance reserves min-width:220px on one flex row with the
+       headline; at 390px that left the headline ~110px and wrapped it to
+       four or five lines. Stacked, each gets the full width instead. */
+    .header-row {{ flex-direction: column; align-items: stretch; gap: 16px; }}
+    .header-performance {{ align-items: flex-start; min-width: 0; }}
+    /* Was a 1px-wide column rule between two side-by-side blocks; with the
+       row stacked it has to turn 90 degrees to still separate them. */
+    .header-divider {{ width: auto; height: 1px; align-self: stretch; }}
+    .header-headline {{ font-size: 22px; }}
+    .header-perf-value {{ font-size: 27px; }}
+    .header-generated-tag {{ right: 16px; }}
+    /* Title and chart controls (zoom, Line/Candles, date jump) share one
+       row on desktop. The controls alone are wider than a phone screen, so
+       they wrap onto their own line under the title instead of squeezing
+       the title out. */
+    /* Wrapping the header alone only moves the controls to their own line
+       as a single block -- that block is itself ~310px of Lines/Candles +
+       Day/Week/Month, so it also has to be allowed to break internally or
+       it sets a floor under how narrow the page can be. */
+    .qc-card-header {{ flex-wrap: wrap; }}
+    .qc-card-header-controls {{ flex-wrap: wrap; row-gap: 8px; }}
+    .qc-accordion-item {{ padding: 12px 12px 14px; }}
+    /* Seven nowrap columns will not fit, and the alternative (letting them
+       wrap) turns each order into an unreadable ragged block. Scrolling the
+       table sideways inside the card keeps rows intact and keeps the page
+       itself scrolling vertically. overflow-y stays hidden so the rounded
+       corner clip these wrappers exist for still holds. */
+    .qc-orders-wrap, .table-wrap {{
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+    }}
+    /* The Description pipeline is the one thing on the page that would not
+       fit even after everything above: .qc-allocation-name is nowrap and
+       the Then column carries a whole sentence, so the table's min-content
+       width came to 407px inside a 343px card. A table cannot be clipped
+       the way a block can, so mobile Safari resolved it the only way it
+       can -- by widening the layout viewport to 432px and scaling the
+       whole page down to fit the screen. That page-wide shrink is the
+       "everything is still slightly too small" symptom, and it is caused
+       entirely here: letting the State name wrap collapses the min-content
+       width back under the card and the viewport stays honest at 393. */
+    .qc-allocation-name {{ white-space: normal; }}
+    /* A pick list renders as one unbreakable token ("TQQQ/TECL/SOXL/SPXL"),
+       which normal wrapping cannot split -- on the narrowest screens that
+       single word is wider than the column. */
+    .qc-allocation-pick {{ overflow-wrap: anywhere; }}
+    .qc-allocation-table {{ font-size: 12px; }}
+    .qc-allocation-table th, .qc-allocation-table td {{ padding-right: 6px; }}
+    /* Safety net: a future pipeline row with an unbreakable long token
+       would otherwise re-trigger the page-wide shrink described above. */
+    .qc-allocation-pipeline {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+    /* Each readout leg is one nowrap line with overflow:hidden, so at this
+       width the tail of it (benchmark value, P&L) was clipped off rather
+       than wrapped -- "S&P 24,44" with the rest of the number gone. The
+       fixed per-kind heights above stay as they are (they exist to stop the
+       box jittering as you drag along the series); smaller type is what
+       buys back the ~30px the line was over. */
+    .qc-readout {{ font-size: 11px; padding: 6px 10px; }}
+    /* On desktop these float in the empty gutter beside a centered 1188px
+       card. At this width the card is the whole screen, so bottom-LEFT is
+       directly on top of the first characters of every wrapped line behind
+       them. The ragged right edge of wrapped text is the emptiest part of
+       a narrow page, so they move there -- and stack vertically rather than
+       sitting side by side, which is what they do on desktop but will not
+       fit beside each other here. */
+    .qc-settings-gear {{ left: auto; right: 14px; }}
+    .qc-datejump--global {{ left: auto; right: 14px; }}
+    .qc-global-reset {{ left: auto; right: 14px; bottom: 128px; }}
+    /* Both popovers open from buttons that just moved to the right edge,
+       so they have to hang off that edge too or they would point at
+       nothing. The settings panel spans the screen (minus a margin)
+       instead of keeping its fixed 240px, which reads better here. */
+    .qc-settings-popover {{ left: 12px; right: 12px; width: auto; bottom: 186px; }}
+    .qc-datejump--global .qc-datejump-popover {{ left: auto; right: 0; }}
+  }}
+
+  /* ---- Touch input ------------------------------------------------------
+     Keyed off the input device rather than width: a coarse pointer has no
+     hover state to reveal affordances with and needs bigger targets, and
+     that is true of a touch tablet at 1024px too. */
+  @media (hover: none) and (pointer: coarse) {{
+    /* ~28px and ~24px are comfortable mouse targets and awkward finger
+       ones; these clear Apple's 44pt guidance once their padding counts. */
+    .qc-zoom-btn {{ min-width: 36px; height: 36px; }}
+    .qc-view-btn, .qc-equity-view-btn, .qc-equity-period-btn {{ height: 34px; padding: 0 14px; }}
+    .qc-pager-btn {{ min-width: 34px; height: 34px; }}
+    .qc-chart-card {{
+      /* The press-and-hold readout is driven by Pointer Events, which do
+         reach touch -- but iOS fires its own long-press callout (copy /
+         share sheet) over the same gesture and swallows it. */
+      -webkit-touch-callout: none;
+      /* pan-y, not none: the browser keeps vertical scrolling, so a chart
+         taller than half the screen is still something you can scroll past,
+         while horizontal gestures and stationary presses are left to the
+         chart's own handlers. touch-action:none here would trap the page. */
+      touch-action: pan-y;
+    }}
+    /* :hover latches on touch -- a tapped row would otherwise stay
+       highlighted afterwards as if it were selected. */
+    .qc-orders-table tbody tr:hover {{ background: transparent; }}
+    /* These float bottom-left, where the iOS home indicator sits. */
+    .qc-settings-gear {{ bottom: calc(24px + env(safe-area-inset-bottom)); }}
+    .qc-datejump--global {{ bottom: calc(76px + env(safe-area-inset-bottom)); }}
+    .qc-global-reset {{ bottom: calc(76px + env(safe-area-inset-bottom)); }}
+    .qc-settings-popover {{ bottom: calc(130px + env(safe-area-inset-bottom)); }}
+  }}
 </style>
 </head>
 <body>
@@ -1220,6 +1655,17 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <div class="qc-axis-badge-stop" id="qc-axis-badge-stop"></div>
 <div class="qc-entryline" id="qc-entryline"></div>
 <div class="qc-axis-badge-entry" id="qc-axis-badge-entry"></div>
+<svg class="qc-trade-overlay" id="qc-trade-overlay">
+  <defs><clipPath id="qc-trade-clip"><rect id="qc-trade-clip-rect" x="0" y="0" width="0" height="0"></rect></clipPath></defs>
+  <g clip-path="url(#qc-trade-clip)">
+    <line class="qc-trade-guide" id="qc-trade-guide"></line>
+    <line class="qc-trade-link" id="qc-trade-link"></line>
+    <circle class="qc-trade-dot" id="qc-trade-dot-entry" r="3.2"></circle>
+    <circle class="qc-trade-dot" id="qc-trade-dot-exit" r="3.2"></circle>
+  </g>
+</svg>
+<div class="qc-trade-pill" id="qc-trade-pill"></div>
+{global_datejump}
 <div class="qc-settings-gear" id="qc-settings-gear" title="Settings">&#9881;</div>
 <div class="qc-settings-popover" id="qc-settings-popover">
   <div class="qc-settings-title">Appearance</div>
@@ -1448,8 +1894,16 @@ _INTERACTION_SCRIPT = r"""
 
   var settingsGear = document.getElementById("qc-settings-gear");
   var settingsPopover = document.getElementById("qc-settings-popover");
+  function closeSettingsPopover() {
+    settingsPopover.classList.remove("qc-settings-popover--open");
+  }
   settingsGear.addEventListener("click", function (e) {
     e.stopPropagation();
+    // This popover and the global jump picker occupy the same corner and
+    // overlap each other, so only one of the two is ever open. closeDateJumps
+    // is declared further down but hoisted, and this only ever runs on a
+    // click, long after the whole script has been evaluated.
+    closeDateJumps();
     settingsPopover.classList.toggle("qc-settings-popover--open");
   });
   document.addEventListener("click", function (e) {
@@ -1541,6 +1995,13 @@ _INTERACTION_SCRIPT = r"""
   var axisBadgeStop = document.getElementById("qc-axis-badge-stop");
   var entryLine = document.getElementById("qc-entryline");
   var axisBadgeEntry = document.getElementById("qc-axis-badge-entry");
+  var tradeOverlay = document.getElementById("qc-trade-overlay");
+  var tradeClipRect = document.getElementById("qc-trade-clip-rect");
+  var tradeLinkEl = document.getElementById("qc-trade-link");
+  var tradeGuideEl = document.getElementById("qc-trade-guide");
+  var tradeDotEntry = document.getElementById("qc-trade-dot-entry");
+  var tradeDotExit = document.getElementById("qc-trade-dot-exit");
+  var tradePill = document.getElementById("qc-trade-pill");
   var SPIKE_FAINT = "var(--spike-faint)";
   var SPIKE_PRESSED = "var(--spike-pressed)";
   // Mirrors _MARKER_GLYPHS in the Python side (used for the chart legend) so
@@ -1563,9 +2024,11 @@ _INTERACTION_SCRIPT = r"""
   // currency "N.NN$" for money, bold-letter OHLC) that the floating .qc-tooltip
   // bubble (left exactly as it was) doesn't share.
   var RO_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var RO_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function fmtReadoutDate(ms) {
     var d = new Date(ms);
-    return d.getUTCDate() + " " + RO_MONTHS[d.getUTCMonth()] + " '" + String(d.getUTCFullYear()).slice(-2);
+    return RO_WEEKDAYS[d.getUTCDay()] + " " + d.getUTCDate() + " " + RO_MONTHS[d.getUTCMonth()] +
+      " '" + String(d.getUTCFullYear()).slice(-2);
   }
   function fmtCur(v) { return fmtValue(v, null) + "$"; }
   function fmtMoney(v) { return (v >= 0 ? "+" : "-") + fmtValue(Math.abs(v), null) + "$"; }
@@ -1707,6 +2170,121 @@ _INTERACTION_SCRIPT = r"""
     return prefix + fmtValue(value, null);
   }
 
+  // The entry->exit span behind whichever Buy/Sell marker is under the
+  // cursor, in the two shapes the two charts carry it:
+  //   Price  -- the marker trace's own meta.tradeIdx gives this point's
+  //             position in the figure-level meta.trades list, where the
+  //             window itself lives (see _add_trade_markers/_price_figure).
+  //   Equity -- the Action trace's customdata carries a "link" object on each
+  //             buy/sell leg of that date (see _add_equity_action_markers).
+  //             A day that both sold and bought (a rotation) links the SELL:
+  //             that's the leg with a finished result to show, and one line
+  //             reads better than two crossing ones.
+  // Both sides store bar POSITIONS, turned back into dates here off refXsMs
+  // (the visible price/equity trace's own x values) rather than compared as
+  // timestamps -- same reason meta.trades stores positions in the first place.
+  function markerTradeLink(gd, trace, idx, refXsMs) {
+    if (!refXsMs) return null;
+    var link = null;
+    var tradeIdx = trace.meta && trace.meta.tradeIdx;
+    if (tradeIdx) {
+      var meta = gd.layout && gd.layout.meta;
+      var tr = meta && meta.trades && meta.trades[tradeIdx[idx]];
+      if (tr) {
+        link = {
+          startIdx: tr.startIdx, endIdx: tr.endIdx, y0: tr.entryPrice, y1: tr.exitPrice,
+          returnPercent: tr.returnPercent, symbol: null,
+        };
+      }
+    } else if (Array.isArray(trace.customdata)) {
+      // Milestone's customdata is a numeric array (often still Plotly's
+      // encoded {dtype, bdata} blob, which isn't an Array at all) -- the
+      // Array check plus the missing .sells/.buys below both leave it null.
+      var cd = trace.customdata[idx];
+      var legs = (cd && cd.sells && cd.sells.length) ? cd.sells : ((cd && cd.buys) || []);
+      for (var i = 0; i < legs.length && !link; i++) link = legs[i].link || null;
+    }
+    if (!link) return null;
+    // A still-open trade has no exit bar or price at all -- nothing to
+    // connect to, so pressing its Buy marker simply draws no connector
+    // (the stop/entry lines it already draws are unaffected).
+    if (link.y0 === null || link.y0 === undefined) return null;
+    if (link.y1 === null || link.y1 === undefined) return null;
+    var x0 = refXsMs[link.startIdx], x1 = refXsMs[link.endIdx];
+    if (x0 === undefined || x1 === undefined) return null;
+    return {
+      x0Ms: x0, y0: link.y0, x1Ms: x1, y1: link.y1,
+      returnPercent: link.returnPercent, symbol: link.symbol || null,
+    };
+  }
+
+  function setAttrs(el, attrs) {
+    for (var key in attrs) el.setAttribute(key, attrs[key]);
+  }
+
+  function hideTradeLink() {
+    tradeOverlay.style.opacity = "0";
+    tradePill.style.opacity = "0";
+  }
+
+  // Press-and-hold on a Buy/Sell marker: a dotted diagonal from that trade's
+  // exact ENTRY price to its exact EXIT price, over a fainter dotted
+  // horizontal at the entry level for the diagonal to be read against, with
+  // the trade's own percentage on a pill by the cursor.
+  function showTradeLink(entry, link, rect, clientX, clientY) {
+    var fl = entry.gd._fullLayout;
+    var plotLeft = rect.left + fl._size.l, plotTop = rect.top + fl._size.t;
+    var x0 = plotLeft + fl.xaxis.d2p(new Date(link.x0Ms));
+    var x1 = plotLeft + fl.xaxis.d2p(new Date(link.x1Ms));
+    // fl.yaxis is row 1 (price/equity) on every chart -- markers only ever
+    // live there, never on a row-2 oscillator, so this needs none of
+    // axisForClientY's which-row-is-the-cursor-over handling.
+    var y0 = plotTop + fl.yaxis.d2p(link.y0);
+    var y1 = plotTop + fl.yaxis.d2p(link.y1);
+    var pct = link.returnPercent;
+    var down = (pct !== null && pct !== undefined && pct < 0);
+    var color = down ? "var(--trade-link-bad)" : "var(--trade-link-good)";
+    // Clipped to the plot area: zoomed in far enough that one end of the
+    // trade is off-screen, an unclipped viewport-sized overlay would
+    // otherwise run its line out across the rest of the page.
+    setAttrs(tradeClipRect, { x: plotLeft, y: plotTop, width: fl._size.w, height: fl._size.h });
+    // Only across the trade's own span, not the full chart width -- it's the
+    // baseline THIS move is measured from, not a standing price level (which
+    // is what the full-width .qc-entryline already is, for the separate
+    // press-on-a-Buy stop-loss overlay).
+    setAttrs(tradeGuideEl, { x1: x0, y1: y0, x2: x1, y2: y0 });
+    setAttrs(tradeLinkEl, { x1: x0, y1: y0, x2: x1, y2: y1 });
+    tradeLinkEl.style.stroke = color;
+    // Anchored at the exact entry/exit prices -- which is NOT where the
+    // triangles sit, since those are padded clear of the bar's low/high so
+    // they don't cover the candle (see MARKER_PAD_PERCENT). Without these
+    // dots the line looks like it misses its own markers.
+    setAttrs(tradeDotEntry, { cx: x0, cy: y0 });
+    setAttrs(tradeDotExit, { cx: x1, cy: y1 });
+    tradeDotEntry.style.fill = "var(--entry-line-color)";
+    tradeDotExit.style.fill = color;
+    tradeOverlay.style.opacity = "1";
+
+    if (pct === null || pct === undefined || isNaN(pct)) {
+      tradePill.style.opacity = "0";
+      return;
+    }
+    tradePill.textContent = (link.symbol ? link.symbol + " " : "") +
+      (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
+    tradePill.style.background = color;
+    // Left of the cursor by default, where the floating bubble is not: that
+    // one goes right-then-above (see the end of render()), and these two
+    // showing the same percentage stacked on top of each other reads as a
+    // rendering bug. Flips right only when the left edge is out of room.
+    var flip = clientX < 170;
+    tradePill.style.left = clientX + "px";
+    tradePill.style.top = clientY + "px";
+    tradePill.style.transform = flip
+      ? "translate(0, -50%) translateX(16px)"
+      : "translate(-100%, -50%) translateX(-16px)";
+    tradePill.style.opacity = "1";
+  }
+
   function computeRows(gd, clientX) {
     var fullLayout = gd._fullLayout;
     var xa = fullLayout.xaxis;
@@ -1738,6 +2316,15 @@ _INTERACTION_SCRIPT = r"""
     // milestone-based trailing stop's current level, or a trade's fixed
     // initial stop.
     var stopInfo = null;
+    // x values of the first visible NON-marker trace: the price line, the
+    // candlestick once Candles is on, or Equity's own strategy line. That's
+    // the same index meta.trades' (and the Action legs' link) startIdx/endIdx
+    // are positions into, so it's what turns a trade's entry/exit bar back
+    // into a date -- see markerTradeLink.
+    var refXsMs = null;
+    // The trade whose entry->exit connector a press should draw, set whenever
+    // the cursor is on/near a Buy or Sell marker.
+    var tradeLink = null;
     gd.data.forEach(function (trace) {
       // Toggled off by the Line/Candles view switch (see viewToggle) --
       // Plotly still keeps a visible:false trace in gd.data, just doesn't
@@ -1747,6 +2334,7 @@ _INTERACTION_SCRIPT = r"""
       var xsMs = xMsCache(trace);
       var idx = nearestIndex(xsMs, targetMs);
       if (dateMs === null) dateMs = xsMs[idx];
+      if (refXsMs === null && !(trace.mode && trace.mode.indexOf("markers") !== -1)) refXsMs = xsMs;
       if (trace.type === "candlestick") {
         var ohlc = ohlcCache(trace);
         priceIdx = idx;
@@ -1765,6 +2353,12 @@ _INTERACTION_SCRIPT = r"""
         // calendar-day window stays meaningful at any zoom level.
         var distDays = Math.abs(xsMs[idx] - targetMs) / 86400000;
         if (distDays > 2) return;
+        // Later traces win, and the Sell traces are all added after Buy (see
+        // _add_trade_markers) -- so a bar that both closed one trade and
+        // opened the next links the CLOSED one, the trade with a finished
+        // percentage to show.
+        var link = markerTradeLink(gd, trace, idx, refXsMs);
+        if (link) tradeLink = link;
         if (typeof trace.name === "string" && trace.name.slice(0, 4) === "Sell") sawSellMarker = true;
         if ((trace.name === "Milestone" || trace.name === "Buy") && trace.customdata) {
           var stopLevel = decodeArray(trace.customdata)[idx];
@@ -1836,7 +2430,7 @@ _INTERACTION_SCRIPT = r"""
         }
       }
     }
-    return { rows: rows, dateMs: dateMs, tradeInfo: tradeInfo, stopInfo: stopInfo };
+    return { rows: rows, dateMs: dateMs, tradeInfo: tradeInfo, stopInfo: stopInfo, tradeLink: tradeLink };
   }
 
   function buildRows(result) {
@@ -2120,25 +2714,38 @@ _INTERACTION_SCRIPT = r"""
       return;
     }
     var ev = data.event;
-    var line2;
+    var line2, line3;
+    var blank = '<span class="qc-ro-reason">&nbsp;</span>';
     if (ev && (ev.sells.length || ev.buys.length)) {
-      var parts = [];
+      var soldHtml = null, boughtHtml = null;
       if (ev.sells.length) {
         var s = ev.sells[0];
         var moreSells = ev.sells.length > 1 ? " +" + (ev.sells.length - 1) + " more" : "";
         var sColor = s.returnPercent >= 0 ? "var(--status-good)" : "var(--status-critical)";
-        parts.push(
+        // Full row per event (glyph+label, reason, shares@price, result) --
+        // same shape as renderPriceReadout's own line2, just split across
+        // Sold/Bought instead of Price's single always-one-event bar.
+        soldHtml =
           '<span class="qc-ro-ev" style="color:var(--sell-color);">&#9660; Sold ' + roEsc(s.symbol) + moreSells + "</span>" +
+          '<span class="qc-ro-reason">' + readoutStyleReason(s.reason) + "</span>" +
+          '<span class="qc-ro-shares">' + fmtShares(s.shares) + " shares @ " + fmtCur(s.price) + "</span>" +
           '<span class="qc-ro-result" style="color:' + sColor + '">' +
-          (s.returnPercent >= 0 ? "+" : "") + s.returnPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(s.pnl) + "</span>"
-        );
+          (s.returnPercent >= 0 ? "+" : "") + s.returnPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(s.pnl) + "</span>";
       }
       if (ev.buys.length) {
         var b = ev.buys[0];
         var moreBuys = ev.buys.length > 1 ? " +" + (ev.buys.length - 1) + " more" : "";
-        parts.push('<span class="qc-ro-ev" style="color:var(--buy-color);">&#9650; Bought ' + roEsc(b.symbol) + moreBuys + "</span>");
+        boughtHtml =
+          '<span class="qc-ro-ev" style="color:var(--buy-color);">&#9650; Bought ' + roEsc(b.symbol) + moreBuys + "</span>" +
+          '<span class="qc-ro-reason">' + readoutStyleReason(b.reason) + "</span>" +
+          '<span class="qc-ro-shares">' + fmtShares(b.shares) + " shares @ " + fmtCur(b.price) + "</span>";
       }
-      line2 = parts.join("");
+      // Sold always takes the first event line when present; Bought gets
+      // its OWN new line only when there's ALSO a same-day sold leg (a
+      // rotation) -- a bought-only day (no sell) shows on the first event
+      // line instead, so a lone Buy never leaves a blank line above it.
+      line2 = soldHtml || boughtHtml;
+      line3 = (soldHtml && boughtHtml) ? boughtHtml : blank;
     } else if (data.holdings && data.holdings.length) {
       var h = data.holdings[0];
       var moreH = data.holdings.length > 1 ? " +" + (data.holdings.length - 1) + " more" : "";
@@ -2147,10 +2754,13 @@ _INTERACTION_SCRIPT = r"""
         '<span class="qc-ro-ev" style="color:var(--ink-muted);">&#9679; Holding ' + roEsc(h.symbol) + moreH + "</span>" +
         '<span class="qc-ro-result" style="color:' + hColor + '">' +
         (h.unrealizedPercent >= 0 ? "+" : "") + h.unrealizedPercent.toFixed(1) + "%&nbsp;&nbsp;" + fmtMoney(h.unrealizedDollar) + "</span>";
+      line3 = blank;
     } else {
       line2 = '<span class="qc-ro-empty">No position</span>';
+      line3 = blank;
     }
-    el.innerHTML = '<div class="qc-ro-line">' + dateAndSeriesHtml + '</div><div class="qc-ro-line">' + line2 + "</div>";
+    el.innerHTML = '<div class="qc-ro-line">' + dateAndSeriesHtml + '</div><div class="qc-ro-line">' + line2 +
+      '</div><div class="qc-ro-line">' + line3 + "</div>";
   }
 
   // Equity's Candles view: unlike readoutOhlcTrace (Price's own candlestick
@@ -2224,11 +2834,11 @@ _INTERACTION_SCRIPT = r"""
       var line3Parts = [];
       if (s.best) {
         line3Parts.push('<span class="qc-ro-ev" style="color:var(--status-good);">Best Trade ' + roEsc(s.best.symbol) +
-          " " + (s.best.returnPercent >= 0 ? "+" : "") + s.best.returnPercent.toFixed(0) + "%</span>");
+          " " + (s.best.returnPercent >= 0 ? "+" : "") + s.best.returnPercent.toFixed(1) + "%</span>");
       }
       if (s.worst) {
         line3Parts.push('<span class="qc-ro-ev" style="color:var(--status-critical);">Worst Trade ' + roEsc(s.worst.symbol) +
-          " " + s.worst.returnPercent.toFixed(0) + "%</span>");
+          " " + s.worst.returnPercent.toFixed(1) + "%</span>");
       }
       line3 = line3Parts.join("");
     } else {
@@ -2300,6 +2910,7 @@ _INTERACTION_SCRIPT = r"""
     axisBadgeStop.style.display = "none";
     entryLine.style.display = "none";
     axisBadgeEntry.style.display = "none";
+    hideTradeLink();
   }
 
   // Only meaningful for the Price chart (mode="hover"): once its visible
@@ -2341,6 +2952,7 @@ _INTERACTION_SCRIPT = r"""
       axisBadgeStop.style.display = "none";
       entryLine.style.display = "none";
       axisBadgeEntry.style.display = "none";
+      hideTradeLink();
       return;
     }
 
@@ -2387,6 +2999,18 @@ _INTERACTION_SCRIPT = r"""
     axisBadgeY.style.top = clientY + "px";
     axisBadgeY.style.transform = "translate(-100%, -50%)";
     axisBadgeY.style.display = "block";
+
+    // Deliberately ahead of the bubble's own early-return below: the
+    // connector is its own affordance and stays available to someone who has
+    // switched the floating bubble off in settings. Press-gated (not
+    // showInfo) like the stop/entry lines -- the Price chart can satisfy
+    // showInfo from plain hover once zoomed in, and a connector appearing
+    // under every passing cursor is not what press-and-hold means.
+    if (entry.pressed && result.tradeLink) {
+      showTradeLink(entry, result.tradeLink, rect, clientX, clientY);
+    } else {
+      hideTradeLink();
+    }
 
     if (!result.rows.length || !bubbleEnabled()) {
       tooltip.style.display = "none";
@@ -2644,6 +3268,13 @@ _INTERACTION_SCRIPT = r"""
       }
       if (!entry.pressed) return;
       entry.pressed = false;
+      // Unconditionally, ahead of the render below: releasing OUTSIDE the
+      // chart (pressed on a marker, dragged off, let go) never reaches that
+      // render at all, which would leave a press-and-hold-only connector
+      // drawn with nothing being held. The other overlays tolerate that --
+      // the next pointermove hides them via hideOverlays -- but a line
+      // pinned across the plot is far more conspicuous while it lasts.
+      hideTradeLink();
       if (entryAt(e.clientX, e.clientY) === entry) render(entry, e.clientX, e.clientY);
     });
 
@@ -2807,6 +3438,279 @@ _INTERACTION_SCRIPT = r"""
       var gd = card && card.querySelector(".plotly-graph-div");
       if (gd) zoomAction(gd, btn.getAttribute("data-zoom-action"));
     });
+  });
+
+  // ---------------------------------------------------------------------
+  // Jump to a date / month / year.
+  //
+  // The same picker markup (see _DATE_JUMP_POPOVER_HTML) is mounted twice,
+  // differing only in what it moves -- held per popover on root.__qcJump:
+  //   - the page-level control docked over the settings gear moves EVERY
+  //     chart, keeping them aligned with each other, and reveals its own
+  //     Reset once it has;
+  //   - a card header's own control moves ONLY that card's chart, which is
+  //     the "look at this one chart's period" case; that card's existing
+  //     Reset button already undoes it.
+  // Bounds are per-target too: the global picker offers the union of every
+  // chart's dates, a header picker only its own chart's, which on a
+  // multi-symbol report is often the shorter series.
+  //
+  // Price and Equity refit their own Y on the way (their plotly_relayout
+  // handler already calls fitYToVisibleX); Drawdown deliberately does not --
+  // its curve is filled down to zero, and refitting Y to just the visible
+  // window would crop that baseline out of view.
+  //
+  // All the date math below is in UTC (Date.UTC, getUTCFullYear, ...) rather
+  // than local time, for the same reason fmtDate/fmtAxisDate read their parts
+  // with getUTC* -- that is the frame a bar's timestamp lands in. Plotly
+  // serializes x as a bare "2023-03-14T00:00:00.000000" with no zone, whose
+  // six fractional digits put it outside the spec's Date Time String Format,
+  // so each engine falls back to its own parser: V8 lands on UTC (confirmed
+  // empirically -- the crosshair's date badge reads the correct day west and
+  // east of Greenwich alike), JavaScriptCore on local. Following the UTC
+  // reading keeps a month boundary computed here in the same frame as the
+  // bounds it is clamped against, and as the dates every other function on
+  // this page prints. Handing the result back as an ISO string is the same
+  // round trip zoomAction already does.
+  var MONTH_FULL = ["January", "February", "March", "April", "May", "June", "July",
+                    "August", "September", "October", "November", "December"];
+  var DAY_MS = 86400000;
+  var globalReset = document.getElementById("qc-global-reset");
+
+  // Full data extent of one chart -- every visible non-marker trace, not just
+  // the first: a benchmark line can start earlier than the strategy's own.
+  function chartBoundsMs(gd) {
+    var lo = Infinity, hi = -Infinity;
+    (gd.data || []).forEach(function (trace) {
+      if (trace.visible === false || !trace.x || !trace.x.length) return;
+      if (trace.mode && trace.mode.indexOf("markers") !== -1) return;
+      var xs = xMsCache(trace);
+      if (!xs.length) return;
+      if (xs[0] < lo) lo = xs[0];
+      if (xs[xs.length - 1] > hi) hi = xs[xs.length - 1];
+    });
+    return (isFinite(lo) && isFinite(hi)) ? [lo, hi] : null;
+  }
+
+  function unionBoundsMs(entries) {
+    var lo = Infinity, hi = -Infinity;
+    for (var i = 0; i < entries.length; i++) {
+      var b = chartBoundsMs(entries[i].gd);
+      if (!b) continue;
+      if (b[0] < lo) lo = b[0];
+      if (b[1] > hi) hi = b[1];
+    }
+    return (isFinite(lo) && isFinite(hi)) ? [lo, hi] : null;
+  }
+
+  // Which charts a given picker drives, resolved once at wiring time.
+  function jumpTargetFor(root) {
+    if (root.classList.contains("qc-datejump--global")) {
+      return { entries: charts, bounds: unionBoundsMs(charts), isGlobal: true };
+    }
+    var card = root.closest(".qc-chart-card");
+    var gd = card && card.querySelector(".plotly-graph-div");
+    var own = null;
+    for (var i = 0; i < charts.length; i++) if (charts[i].gd === gd) own = charts[i];
+    if (!own) return null;
+    return { entries: [own], bounds: chartBoundsMs(gd), isGlobal: false };
+  }
+
+  function showGlobalReset(visible) {
+    if (globalReset) globalReset.classList.toggle("qc-global-reset--visible", visible);
+  }
+
+  function applyJumpRange(root, loMs, hiMs) {
+    var target = root.__qcJump;
+    // Clamped to where data actually exists -- picking the first or last year
+    // of a backtest that starts in June or ends in April would otherwise open
+    // with half the chart as empty margin.
+    if (loMs < target.bounds[0]) loMs = target.bounds[0];
+    if (hiMs > target.bounds[1]) hiMs = target.bounds[1];
+    if (hiMs - loMs < DAY_MS) hiMs = loMs + DAY_MS;
+    var range = [new Date(loMs).toISOString(), new Date(hiMs).toISOString()];
+    target.entries.forEach(function (entry) { Plotly.relayout(entry.gd, { "xaxis.range": range }); });
+    if (target.isGlobal) showGlobalReset(true);
+  }
+
+  // "Max", and the global Reset button -- handed back to Plotly's own
+  // autorange rather than to the stored bounds, so it lands on exactly the
+  // same view as a card's own Reset button.
+  function resetCharts(entries) {
+    entries.forEach(function (entry) {
+      Plotly.relayout(entry.gd, { "xaxis.autorange": true, "yaxis.autorange": true });
+    });
+  }
+
+  function fillSelect(sel, options, keepValue) {
+    var previous = keepValue ? sel.value : null;
+    sel.innerHTML = "";
+    options.forEach(function (opt) {
+      var el = document.createElement("option");
+      el.value = opt[0];
+      el.textContent = opt[1];
+      sel.appendChild(el);
+    });
+    if (previous !== null) sel.value = previous;
+    // Re-selecting a value the new list doesn't have leaves selectedIndex at
+    // -1 (e.g. December still picked when switching to a year whose data ends
+    // in April) -- fall back to the first real option rather than a blank box.
+    if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+  }
+
+  // Months/days are rebuilt per selection rather than listed statically,
+  // because an edge year only partly exists: a backtest starting 2019-06-03
+  // offers June..December for 2019 and all twelve for every year after.
+  function fillJumpMonths(root) {
+    var bounds = root.__qcJump.bounds;
+    var year = Number(root.querySelector(".qc-datejump-year").value);
+    var options = [["all", "All months"]];
+    for (var m = 0; m < 12; m++) {
+      var start = Date.UTC(year, m, 1);
+      var end = Date.UTC(year, m + 1, 1) - 1;
+      if (end < bounds[0] || start > bounds[1]) continue;
+      options.push([String(m), MONTH_FULL[m]]);
+    }
+    fillSelect(root.querySelector(".qc-datejump-month"), options, true);
+  }
+
+  function fillJumpDays(root) {
+    var bounds = root.__qcJump.bounds;
+    var year = Number(root.querySelector(".qc-datejump-year").value);
+    var month = root.querySelector(".qc-datejump-month").value;
+    var daySel = root.querySelector(".qc-datejump-day");
+    // A whole year has no meaningful single day to offer -- the Day select
+    // stays present (so the popover's height never jumps) but inert.
+    if (month === "all") {
+      fillSelect(daySel, [["all", "All days"]], false);
+      daySel.disabled = true;
+      return;
+    }
+    daySel.disabled = false;
+    var m = Number(month);
+    var options = [["all", "All days"]];
+    var daysInMonth = new Date(Date.UTC(year, m + 1, 0)).getUTCDate();
+    for (var d = 1; d <= daysInMonth; d++) {
+      var start = Date.UTC(year, m, d);
+      var end = start + DAY_MS - 1;
+      if (end < bounds[0] || start > bounds[1]) continue;
+      options.push([String(d), String(d)]);
+    }
+    fillSelect(daySel, options, true);
+  }
+
+  function jumpFromSelects(root) {
+    var year = Number(root.querySelector(".qc-datejump-year").value);
+    var month = root.querySelector(".qc-datejump-month").value;
+    var day = root.querySelector(".qc-datejump-day").value;
+    if (month === "all") {
+      applyJumpRange(root, Date.UTC(year, 0, 1), Date.UTC(year + 1, 0, 1) - 1);
+      return;
+    }
+    var m = Number(month);
+    if (day === "all") {
+      applyJumpRange(root, Date.UTC(year, m, 1), Date.UTC(year, m + 1, 1) - 1);
+      return;
+    }
+    // A single day is a point, not a period: shown with a month of context on
+    // either side, so the bar can be read against what led into it. Date.UTC's
+    // own month rollover handles January/December (month -1 / +12) correctly.
+    var d = Number(day);
+    applyJumpRange(root, Date.UTC(year, m - 1, d), Date.UTC(year, m + 1, d));
+  }
+
+  // Presets are anchored to the last date with data, not to today -- a backtest
+  // that ended two years ago would otherwise have every one of them land on
+  // empty space past the end of the series.
+  function jumpPreset(root, name) {
+    var target = root.__qcJump;
+    if (name === "max") {
+      resetCharts(target.entries);
+      // Back at the full range, so there is nothing left for the global
+      // Reset to undo.
+      if (target.isGlobal) showGlobalReset(false);
+      return;
+    }
+    var end = new Date(target.bounds[1]);
+    var lo = (name === "ytd")
+      ? Date.UTC(end.getUTCFullYear(), 0, 1)
+      : Date.UTC(end.getUTCFullYear() - Number(name), end.getUTCMonth(), end.getUTCDate());
+    applyJumpRange(root, lo, target.bounds[1]);
+  }
+
+  function closeDateJumps() {
+    document.querySelectorAll(".qc-datejump--open").forEach(function (el) {
+      el.classList.remove("qc-datejump--open");
+    });
+  }
+
+  document.querySelectorAll(".qc-datejump").forEach(function (root) {
+    var target = jumpTargetFor(root);
+    // No dated traces to jump within (or, for a header control, no chart of
+    // its own) -- drop the control rather than leave a button that opens an
+    // empty picker.
+    if (!target || !target.bounds) {
+      root.style.display = "none";
+      return;
+    }
+    root.__qcJump = target;
+    var yearSel = root.querySelector(".qc-datejump-year");
+    var monthSel = root.querySelector(".qc-datejump-month");
+    var years = [];
+    // Newest first: the end of a backtest is the more common place to want to
+    // look, and it puts the default selection at the top of the list.
+    for (var y = new Date(target.bounds[1]).getUTCFullYear(); y >= new Date(target.bounds[0]).getUTCFullYear(); y--) {
+      years.push([String(y), String(y)]);
+    }
+    fillSelect(yearSel, years, false);
+    fillJumpMonths(root);
+    fillJumpDays(root);
+
+    yearSel.addEventListener("change", function () {
+      fillJumpMonths(root);
+      fillJumpDays(root);
+    });
+    monthSel.addEventListener("change", function () { fillJumpDays(root); });
+
+    root.querySelector(".qc-datejump-btn").addEventListener("click", function (e) {
+      // Stops the document-level close handler below from immediately undoing
+      // this same click, and keeps the click off the card's collapse toggle.
+      e.stopPropagation();
+      var wasOpen = root.classList.contains("qc-datejump--open");
+      closeDateJumps();
+      closeSettingsPopover();
+      if (!wasOpen) root.classList.add("qc-datejump--open");
+    });
+    // Everything inside the popover (selects included) has to be clickable
+    // without the document handler treating it as a click-away.
+    root.querySelector(".qc-datejump-popover").addEventListener("click", function (e) {
+      e.stopPropagation();
+    });
+    root.querySelector(".qc-datejump-go").addEventListener("click", function () {
+      jumpFromSelects(root);
+      closeDateJumps();
+    });
+    root.querySelectorAll(".qc-datejump-preset").forEach(function (chip) {
+      // Presets bypass the selects entirely, so they apply on the spot rather
+      // than waiting for Go.
+      chip.addEventListener("click", function () {
+        jumpPreset(root, chip.getAttribute("data-preset"));
+        closeDateJumps();
+      });
+    });
+  });
+
+  if (globalReset) {
+    globalReset.addEventListener("click", function (e) {
+      e.stopPropagation();
+      resetCharts(charts);
+      showGlobalReset(false);
+      closeDateJumps();
+    });
+  }
+  document.addEventListener("click", closeDateJumps);
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") closeDateJumps();
   });
 
   // Line/Candles view toggle: finds the two traces by their " price"/
@@ -3257,12 +4161,20 @@ class EquityChart:
             # -- Drawdown stays press-and-hold + fixed-range, unchanged.
             is_equity = label == "Equity"
             mode_attr = ' data-qc-mode="hover"' if is_price or is_equity else ""
+            # Drawdown gets the date jump even though it has no zoom controls
+            # of its own -- the jump is a synced, page-wide move (see
+            # applyJumpRange in _INTERACTION_SCRIPT), so offering it there is
+            # what keeps this card usable as the entry point to a period
+            # rather than only ever a passive follower of the other two.
             if is_price:
-                controls_html = f"{_VIEW_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}"
+                controls_html = f"{_VIEW_TOGGLE_HTML}{_DATE_JUMP_HTML}{_ZOOM_CONTROLS_HTML}"
             elif is_equity:
-                controls_html = f"{_EQUITY_VIEW_TOGGLE_HTML}{_EQUITY_PERIOD_TOGGLE_HTML}{_ZOOM_CONTROLS_HTML}"
+                controls_html = (
+                    f"{_EQUITY_VIEW_TOGGLE_HTML}{_EQUITY_PERIOD_TOGGLE_HTML}"
+                    f"{_DATE_JUMP_HTML}{_ZOOM_CONTROLS_HTML}"
+                )
             else:
-                controls_html = ""
+                controls_html = f"{_DATE_JUMP_HTML}{_RESET_ONLY_HTML}"
 
             if len(items) == 1:
                 # Equity, Drawdown, or Price for a single-symbol backtest --
@@ -3383,6 +4295,7 @@ class EquityChart:
             theme_css=_theme_css_block(),
             plotlyjs=pyo.get_plotlyjs(),
             cards="\n".join(cards),
+            global_datejump=_GLOBAL_DATE_JUMP_HTML,
             theme_data=theme_data_js_blob,
             interaction_script=_INTERACTION_SCRIPT,
         )
@@ -3421,7 +4334,7 @@ class EquityChart:
         # label is simplified to plain "Price", since the symbol identity
         # is already shown once, prominently, in this card's own header
         # (see _symbol_title_html) and doesn't need repeating here too.
-        _add_line(fig, r.price_by_symbol[symbol].index, r.price_by_symbol[symbol],
+        _add_line(fig, r.raw_price_by_symbol[symbol].index, r.raw_price_by_symbol[symbol],
                   f"{symbol} price", theme.ink_secondary, width=1.5)
         legend_items.append(("Price", theme.ink_secondary, "line"))
         # Hidden by default (visible=False) -- the Line/Candles toggle buttons
@@ -3490,14 +4403,28 @@ class EquityChart:
         #   (price line or candlestick) is currently visible, so comparing
         #   index-to-index needs no shared date representation at all.
         price_index = r.price_by_symbol[symbol].index
+        # Built from symbol_trades (the SAME list, in the same order, that
+        # _add_trade_markers just laid its Buy/Sell traces out from) rather
+        # than re-filtering r.trades again -- each marker point carries its
+        # own position into this list as trace-level meta.tradeIdx, which is
+        # only meaningful while the two orders stay identical by construction.
         trade_windows = [
             {
                 "startIdx": price_index.get_loc(t.entry_date),
                 "endIdx": (
                     price_index.get_loc(t.exit_date) if t.exit_date is not None else len(price_index) - 1
                 ),
-                "entryPrice": t.entry_price,
-                "shares": t.shares,
+                # entryPrice/exitPrice/shares here are the raw/as-traded
+                # values (see trade.py), NOT Trade.entry_price/exit_price/
+                # shares -- this chart's price line and candlestick are both
+                # raw-scale too (see raw_price_by_symbol/ohlc_by_symbol), so
+                # gainPercent/profit computed against these below (JS) stay
+                # scale-matched with whatever's actually plotted. pnl/
+                # returnPercent are unaffected -- those are pre-computed in
+                # walk.py on the adjusted scale, exactly correct regardless
+                # of what's displayed here, never recomputed in JS.
+                "entryPrice": t.raw_entry_price,
+                "shares": t.raw_shares,
                 # Raw fields (not just entryPrice/shares above) -- the fixed
                 # readout box below builds its OWN formatting independent of
                 # hover_entry/hover_exit's pre-rendered HTML (which the
@@ -3505,14 +4432,13 @@ class EquityChart:
                 # so it needs the underlying numbers/strings directly rather
                 # than scraping them back out of already-rendered markup.
                 "entryReason": t.entry_explanation,
-                "exitPrice": t.exit_price,
+                "exitPrice": t.raw_exit_price,
                 "exitType": t.exit_reason,
                 "exitReason": t.exit_explanation,
                 "pnl": t.pnl,
                 "returnPercent": t.return_percent,
             }
-            for t in r.trades
-            if t.symbol == symbol
+            for t in symbol_trades
         ]
         fig.update_layout(meta={"trades": trade_windows, "slopeTraces": indicator_names})
         # dragmode starts disabled (the default view is fully zoomed out, so
@@ -3570,7 +4496,10 @@ class EquityChart:
         # the period candles' customdata (see _equity_period_candles) uses
         # it for the "vs S&P" comparison in each bucket's summary.
         spy_benchmark = next((b for b in r.benchmarks if "SPY" in b.label.upper()), None)
-        _add_equity_candles(fig, r.strategy_equity, r.trades, spy_benchmark.equity if spy_benchmark else None, theme)
+        _add_equity_candles(
+            fig, r.strategy_equity, r.trades, spy_benchmark.equity if spy_benchmark else None, theme,
+            r.strategy_contributions, spy_benchmark.contributions if spy_benchmark else None,
+        )
         for i, bench in enumerate(r.benchmarks, start=1):
             color = theme.categorical[i % len(theme.categorical)]
             _add_line(fig, bench.equity.index, bench.equity, bench.label, color, dash="dot")
@@ -3627,6 +4556,11 @@ class EquityChart:
             (
                 "Cash Yield (Annualized)",
                 "None" if r.cash_yield_percent is None else f"{r.cash_yield_percent:.1f}%/year",
+            ),
+            (
+                "Contribution",
+                "None" if not r.contribution_amount
+                else f"${r.contribution_amount:,.2f} / {r.contribution_frequency}",
             ),
             # ';' between benchmarks, not ',' -- each label already has its
             # own comma-joined symbol list, so joining multiple with ','
@@ -3707,7 +4641,7 @@ def _orders_table_html(trades: list[Trade]) -> str:
         # its own column here for anyone scanning the blotter rather than
         # hovering each marker one at a time.
         rows.append((
-            t.entry_date, t.symbol, "Buy Market", t.entry_price, t.shares, "",
+            t.entry_date, t.symbol, "Buy Market", t.raw_entry_price, t.raw_shares, "",
             _trim_explanation(t.entry_explanation), t.equity_at_entry, "",
         ))
         if t.exit_date is not None:
@@ -3718,7 +4652,7 @@ def _orders_table_html(trades: list[Trade]) -> str:
                 f"&nbsp; {sign}${abs(t.pnl):,.2f}</span>"
             )
             rows.append((
-                t.exit_date, t.symbol, "Sell Market", t.exit_price, -t.shares,
+                t.exit_date, t.symbol, "Sell Market", t.raw_exit_price, -t.raw_shares,
                 _EXIT_REASON_LABELS.get(t.exit_reason, ""), _trim_explanation(t.exit_explanation),
                 t.equity_at_exit, pnl_html,
             ))
@@ -4027,7 +4961,9 @@ def _config_pill_html(label: str, value: str, title: str | None = None) -> str:
     )
 
 
-def _strategy_config_row_html(strategy: Strategy) -> str:
+def _strategy_config_row_html(
+    strategy: Strategy, contribution_amount: float | None = None, contribution_frequency: str | None = None,
+) -> str:
     # Mostly summarizes whatever's set on the ENGINE-level Strategy fields
     # (stop loss, trailing stop, re-entry policy) -- generic to any Strategy
     # subclass, unlike its own strategy-specific params (e.g. buy/sell
@@ -4039,6 +4975,8 @@ def _strategy_config_row_html(strategy: Strategy) -> str:
     # pill for whatever's actually present -- no stop-loss configured means
     # no pill, not an empty/greyed placeholder.
     pills = []
+    if contribution_amount:
+        pills.append(_config_pill_html("Contribution", f"${contribution_amount:,.0f}/{contribution_frequency}"))
     if isinstance(strategy, SMAThresholdStrategy):
         pills.append(_config_pill_html("SMA", str(strategy.window)))
     if isinstance(strategy, IndicatorThresholdStrategy):
@@ -4270,6 +5208,21 @@ def _header_card_html(r: BacktestResult) -> str:
     else:
         vs_chip_html = ""
 
+    # "What would the headline number read without the periodic deposits" --
+    # same comparison as the "Strategy (No Contribution)" line already added
+    # to the equity chart/stats table (see BacktestEngine.run), just
+    # surfaced right under the big percent too, since that's the number a
+    # reader's eye actually lands on first. Absent (no extra line, not a
+    # placeholder) when contributions aren't configured, same "no chip for
+    # what's not there" convention as vs_chip_html above.
+    no_contribution_bench = next((b for b in r.benchmarks if b.mode == "no-contribution"), None)
+    no_contribution_html = (
+        f'<div class="header-perf-no-contrib">{no_contribution_bench.metrics.total_return:+.1%} '
+        "without contribution</div>"
+        if no_contribution_bench is not None
+        else ""
+    )
+
     return (
         '<div class="header-wrap">'
         f'<img class="header-logo" src="{_LOGO_DATA_URI}" alt="PraxFolio" />'
@@ -4284,7 +5237,7 @@ def _header_card_html(r: BacktestResult) -> str:
         f'<div class="header-meta">{r.start:%b %d, %Y} – {r.end:%b %d, %Y} '
         f'({_format_duration(r.start, r.end)}) '
         f'&nbsp;·&nbsp; {r.resolution.display_name} bars</div>'
-        f"{_strategy_config_row_html(r.strategy)}"
+        f"{_strategy_config_row_html(r.strategy, r.contribution_amount, r.contribution_frequency)}"
         "</div>"
         '<div class="header-divider"></div>'
         '<div class="header-performance">'
@@ -4293,6 +5246,7 @@ def _header_card_html(r: BacktestResult) -> str:
         f"{_sparkline_svg(r.strategy_equity, return_color)}"
         f'<span class="header-perf-value" style="color:{return_color}">{metrics.total_return:+.1%}</span>'
         "</div>"
+        f"{no_contribution_html}"
         f'<div class="header-perf-secondary"><b>{cagr_text}</b> CAGR '
         f'&nbsp;·&nbsp; Sharpe <b>{sharpe_text}</b></div>'
         f"{vs_chip_html}"
@@ -4345,7 +5299,13 @@ def _style_axes(fig: go.Figure, theme: Theme, x_fixedrange: bool = True, y_fixed
 def _strategy_label(r: BacktestResult) -> str:
     # ':' between the symbol list and the strategy name specifically so a
     # multi-symbol list ("QQQ, AAPL, MSFT") doesn't read as one more
-    # comma-joined item alongside the strategy name.
+    # comma-joined item alongside the strategy name. Past 3 symbols (e.g. a
+    # tactical-allocation strategy rotating across a dozen tickers) that
+    # prefix dwarfs the strategy name itself and makes the legend/table
+    # header unreadably long, so it's dropped entirely -- the full symbol
+    # list is still shown elsewhere (Configuration table, page header).
+    if len(r.symbols) > 3:
+        return f"'{r.strategy_name}' Strategy"
     return f"{', '.join(r.symbols)}: '{r.strategy_name}' Strategy"
 
 
@@ -4413,14 +5373,14 @@ def _equity_hover_event(date: pd.Timestamp, sells: list[Trade], buys: list[Trade
         color = "var(--status-good)" if t.return_percent >= 0 else "var(--status-critical)"
         sign = "+" if t.pnl >= 0 else "-"
         lines.append(
-            f'<b>Sold {t.symbol}</b> &middot; {t.shares:,.2f} shares @ ${t.exit_price:.2f}<br>'
+            f'<b>Sold {t.symbol}</b> &middot; {t.raw_shares:,.2f} shares @ ${t.raw_exit_price:.2f}<br>'
             f'<b style="color:{color}">{t.return_percent:+.1f}%</b> &nbsp; '
             f'<b style="color:{color}">{sign}${abs(t.pnl):,.2f}</b><br>'
             f'<span class="qc-tooltip-wrap">{_trim_explanation(t.exit_explanation)}</span>'
         )
     for t in buys:
         lines.append(
-            f'<b>Bought {t.symbol}</b> &middot; {t.shares:,.2f} shares @ ${t.entry_price:.2f}<br>'
+            f'<b>Bought {t.symbol}</b> &middot; {t.raw_shares:,.2f} shares @ ${t.raw_entry_price:.2f}<br>'
             f'<span class="qc-tooltip-wrap">{_trim_explanation(t.entry_explanation)}</span>'
         )
     lines.append(f'<b>Equity</b> ${equity_value:,.2f}')
@@ -4448,6 +5408,33 @@ def _add_equity_action_markers(fig: go.Figure, trades: list[Trade], equity: pd.S
         if t.exit_date is not None:
             events.setdefault(t.exit_date, {"buys": [], "sells": []})["sells"].append(t)
 
+    # The entry->exit span of one trade, as positions into the EQUITY index
+    # (not dates) plus the equity value at each end -- everything
+    # _INTERACTION_SCRIPT needs to draw this trade's press-and-hold connector
+    # on this curve (see markerTradeLink). Positions, not timestamps, for the
+    # same reason the Price chart's meta.trades uses them: no date
+    # representation has to agree between Python and Plotly's serializer.
+    # None for a still-open trade -- there's no exit point to connect to yet.
+    def link(t: Trade) -> dict | None:
+        if t.exit_date is None or t.entry_date not in equity.index or t.exit_date not in equity.index:
+            return None
+        return {
+            "startIdx": int(equity.index.get_loc(t.entry_date)),
+            "endIdx": int(equity.index.get_loc(t.exit_date)),
+            "y0": float(equity.loc[t.entry_date]),
+            "y1": float(equity.loc[t.exit_date]),
+            # The POSITION's own return, the same number the Price chart's
+            # connector and this trade's own hover text show -- deliberately
+            # not the equity curve's change between those two dates, which is
+            # a different quantity (it also carries every other holding, plus
+            # position sizing) and would quietly contradict them.
+            "returnPercent": t.return_percent,
+            # Named here (unlike the Price chart's, which passes null) --
+            # this curve blends every symbol, so which position a percentage
+            # belongs to isn't otherwise anywhere on screen.
+            "symbol": t.symbol,
+        }
+
     rotation_color = theme.status_serious
     xs, ys, colors, hovertext, customdata = [], [], [], [], []
     has_buy_only = has_sell_only = has_rotation = False
@@ -4472,12 +5459,14 @@ def _add_equity_action_markers(fig: go.Figure, trades: list[Trade], equity: pd.S
         # hover_entry/hover_exit (see meta.trades in _price_figure).
         customdata.append({
             "sells": [
-                {"symbol": t.symbol, "shares": t.shares, "price": t.exit_price,
-                 "returnPercent": t.return_percent, "pnl": t.pnl}
+                {"symbol": t.symbol, "shares": t.raw_shares, "price": t.raw_exit_price,
+                 "returnPercent": t.return_percent, "pnl": t.pnl,
+                 "reason": _trim_explanation(t.exit_explanation), "link": link(t)}
                 for t in sells
             ],
             "buys": [
-                {"symbol": t.symbol, "shares": t.shares, "price": t.entry_price}
+                {"symbol": t.symbol, "shares": t.raw_shares, "price": t.raw_entry_price,
+                 "reason": _trim_explanation(t.entry_explanation), "link": link(t)}
                 for t in buys
             ],
         })
@@ -4503,7 +5492,8 @@ _EQUITY_CANDLE_PERIODS: list[tuple[str, str]] = [
 
 
 def _equity_period_candles(
-    equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, period: str
+    equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, period: str,
+    contributions: pd.Series | None = None, spy_contributions: pd.Series | None = None,
 ) -> tuple[list, list, list, list, list, list[dict]]:
     """One OHLC bucket of the Equity curve per calendar day/week/month/year
     (`period` is one of "D"/"W"/"M"/"Y") -- real open/high/low/close of the
@@ -4522,7 +5512,24 @@ def _equity_period_candles(
     that bucket's own return (%, $), the SPY benchmark's return over the
     IDENTICAL window (None if no SPY benchmark is configured), and how the
     trades that CLOSED during the bucket did (count, win/loss split,
-    best/worst by return%)."""
+    best/worst by return%).
+
+    contributions/spy_contributions (both None by default, meaning no
+    contribution schedule was configured): a candle's raw open-to-close
+    dollar move is left untouched -- literally what the account balance
+    did, deposits included, same "raw equity is real, only DERIVED stats
+    get contribution-adjusted" choice compute_metrics makes for
+    max_drawdown. But `returnPercent`/`returnDollar`/`benchmarkPercent`
+    below have that bucket's own total contribution (contributions.loc
+    [start:end].sum()) subtracted back out first -- otherwise a bucket a
+    deposit landed in would read the deposit itself as investment
+    performance, exactly the same distortion compute_metrics's own
+    docstring describes for a raw equity.pct_change(), just accumulated
+    over a whole candle's window instead of one bar. spy_contributions
+    does the identical netting for the benchmark side, since a Buy & Hold
+    benchmark configured with the same contribution schedule (see
+    BuyAndHoldStrategy) has the exact same bars-with-deposits problem in
+    its OWN equity curve."""
     spy = spy_equity.reindex(equity.index) if spy_equity is not None else None
 
     if period == "D":
@@ -4576,13 +5583,17 @@ def _equity_period_candles(
         losses = [t for t in period_trades if t.return_percent < 0]
         best = max(period_trades, key=lambda t: t.return_percent, default=None)
         worst = min(period_trades, key=lambda t: t.return_percent, default=None)
+        period_contribution = contributions.loc[start:end].sum() if contributions is not None else 0.0
         benchmark_percent = None
         b_open, b_close = spy_open_by_end.get(end), spy_close_by_end.get(end)
         if pd.notna(b_open) and pd.notna(b_close) and b_open:
-            benchmark_percent = (b_close - b_open) / b_open * 100
+            period_spy_contribution = (
+                spy_contributions.loc[start:end].sum() if spy_contributions is not None else 0.0
+            )
+            benchmark_percent = (b_close - b_open - period_spy_contribution) / b_open * 100
         customdata.append({
-            "returnPercent": (c - o) / o * 100,
-            "returnDollar": c - o,
+            "returnPercent": (c - o - period_contribution) / o * 100,
+            "returnDollar": c - o - period_contribution,
             "benchmarkPercent": benchmark_percent,
             "tradeCount": len(period_trades),
             "wins": len(wins),
@@ -4594,7 +5605,8 @@ def _equity_period_candles(
 
 
 def _add_equity_candles(
-    fig: go.Figure, equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, theme: Theme
+    fig: go.Figure, equity: pd.Series, trades: list[Trade], spy_equity: pd.Series | None, theme: Theme,
+    contributions: pd.Series | None = None, spy_contributions: pd.Series | None = None,
 ) -> None:
     """Adds all four Day/Week/Month/Year candlestick traces (see
     _equity_period_candles), every one hidden by default -- the Candles
@@ -4610,7 +5622,9 @@ def _add_equity_candles(
     if len(equity) < 1:
         return
     for period, label in _EQUITY_CANDLE_PERIODS:
-        dates, opens, highs, lows, closes, customdata = _equity_period_candles(equity, trades, spy_equity, period)
+        dates, opens, highs, lows, closes, customdata = _equity_period_candles(
+            equity, trades, spy_equity, period, contributions, spy_contributions,
+        )
         fig.add_trace(go.Candlestick(
             x=dates, open=opens, high=highs, low=lows, close=closes, customdata=customdata,
             name=f"Equity ({label})", visible=False, hoverinfo="none",
@@ -4629,8 +5643,12 @@ def _trade_summary(t: Trade | None) -> str:
 def _entry_stop_price(t: Trade) -> float:
     # t.initial_risk_percent is a snapshot of abs(strategy.entry_stop.percent)
     # at entry time (see walk.py) -- the ORIGINAL fixed floor, before any
-    # early_profit_guard might later raise it above entry.
-    return t.entry_price * (1 - t.initial_risk_percent / 100)
+    # early_profit_guard might later raise it above entry. Applied to
+    # raw_entry_price (not entry_price) since this feeds the stop-line drawn
+    # against the price panel's own raw-scale candlestick/line -- exact, not
+    # an approximation, for the same reason BarSeries.to_raw's per-bar
+    # conversion is exact at entry_date specifically.
+    return t.raw_entry_price * (1 - t.initial_risk_percent / 100)
 
 
 def _add_trade_markers(
@@ -4638,10 +5656,15 @@ def _add_trade_markers(
 ) -> list[tuple[str, str, str]]:
     """Adds buy/sell marker traces to `fig` and returns the (label, color, kind)
     legend entries for whichever marker types actually occurred."""
-    buys = trades
-    signal_exits = [t for t in trades if t.exit_reason == "signal"]
-    stop_loss_exits = [t for t in trades if t.exit_reason == "stop_loss"]
-    trailing_stop_exits = [t for t in trades if t.exit_reason == "trailing_stop"]
+    # (position, trade) pairs, not bare trades -- each marker trace ships its
+    # points' positions into `trades` as its own meta.tradeIdx, which is how
+    # _INTERACTION_SCRIPT gets from "the marker under the cursor" to that
+    # trade's entry/exit window in the figure-level meta.trades list (see
+    # markerTradeLink) without matching on dates.
+    buys = list(enumerate(trades))
+    signal_exits = [(i, t) for i, t in enumerate(trades) if t.exit_reason == "signal"]
+    stop_loss_exits = [(i, t) for i, t in enumerate(trades) if t.exit_reason == "stop_loss"]
+    trailing_stop_exits = [(i, t) for i, t in enumerate(trades) if t.exit_reason == "trailing_stop"]
     legend_items: list[tuple[str, str, str]] = []
 
     # Offset triangles below the candle's low (buy) / above its high (sell)
@@ -4657,7 +5680,7 @@ def _add_trade_markers(
     def hover_entry(t: Trade) -> str:
         header = f'<div class="qc-tooltip-trade-header">{t.symbol} &middot; {t.entry_date:%b %d, %Y}</div>'
         reason = f'<span class="qc-tooltip-wrap">{_trim_explanation(t.entry_explanation)}</span>'
-        lines = [reason, f"{t.shares:,.2f} shares @ ${t.entry_price:.2f}"]
+        lines = [reason, f"{t.raw_shares:,.2f} shares @ ${t.raw_entry_price:.2f}"]
         if t.initial_risk_percent is not None:
             # initial_risk_percent is stored as a positive magnitude (the
             # ORIGINAL floor's distance from entry, e.g. 3.4) -- negated here
@@ -4686,51 +5709,58 @@ def _add_trade_markers(
             sign = "+" if t.pnl >= 0 else "-"
             lines.append(f'<b style="color:{color}">{t.return_percent:+.1f}%</b> &nbsp; '
                          f'<b style="color:{color}">{sign}${abs(t.pnl):,.2f}</b>')
-        lines.append(f"{t.shares:,.2f} shares @ ${t.exit_price:.2f}")
+        lines.append(f"{t.raw_shares:,.2f} shares @ ${t.raw_exit_price:.2f}")
         return header + "<br>".join(lines)
 
     marker_line = dict(width=1, color=theme.surface)
     if buys:
         fig.add_trace(go.Scatter(
-            x=[t.entry_date for t in buys],
-            y=[ohlc.loc[t.entry_date, "low"] * (1 - MARKER_PAD_PERCENT) for t in buys],
+            x=[t.entry_date for _, t in buys],
+            y=[ohlc.loc[t.entry_date, "low"] * (1 - MARKER_PAD_PERCENT) for _, t in buys],
             mode="markers", name="Buy",
             marker=dict(symbol="arrow-up", color=theme.buy_color, size=11, line=marker_line),
-            hovertext=[hover_entry(t) for t in buys], hoverinfo="none",
+            hovertext=[hover_entry(t) for _, t in buys], hoverinfo="none",
+            meta={"tradeIdx": [i for i, _ in buys]},
             # Read by _INTERACTION_SCRIPT to draw the same press-and-hold
             # stop-price line/axis-badge already used for milestone-based
             # trailing stops (see "Milestone" trace below) -- NaN (not None;
             # customdata is a numeric array) for any trade with no fixed stop
             # configured, so pressing on that Buy marker simply shows no
             # stop line.
-            customdata=[_entry_stop_price(t) if t.initial_risk_percent is not None else float("nan") for t in buys],
+            customdata=[
+                _entry_stop_price(t) if t.initial_risk_percent is not None else float("nan")
+                for _, t in buys
+            ],
         ))
         legend_items.append(("Buy", theme.buy_color, "arrow-up"))
     if signal_exits:
         fig.add_trace(go.Scatter(
-            x=[t.exit_date for t in signal_exits],
-            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in signal_exits],
+            x=[t.exit_date for _, t in signal_exits],
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for _, t in signal_exits],
             mode="markers", name="Sell",
             marker=dict(symbol="arrow-down", color=theme.sell_color, size=11, line=marker_line),
-            hovertext=[hover_exit(t) for t in signal_exits], hoverinfo="none",
+            hovertext=[hover_exit(t) for _, t in signal_exits], hoverinfo="none",
+            meta={"tradeIdx": [i for i, _ in signal_exits]},
         ))
         legend_items.append(("Sell", theme.sell_color, "arrow-down"))
     if stop_loss_exits:
         fig.add_trace(go.Scatter(
-            x=[t.exit_date for t in stop_loss_exits],
-            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in stop_loss_exits],
+            x=[t.exit_date for _, t in stop_loss_exits],
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for _, t in stop_loss_exits],
             mode="markers", name="Sell (stop-loss)",
             marker=dict(symbol="x", color=theme.status_critical, size=9, line=marker_line),
-            hovertext=[hover_exit(t) for t in stop_loss_exits], hoverinfo="none",
+            hovertext=[hover_exit(t) for _, t in stop_loss_exits], hoverinfo="none",
+            meta={"tradeIdx": [i for i, _ in stop_loss_exits]},
         ))
         legend_items.append(("Sell (stop-loss)", theme.status_critical, "x"))
     if trailing_stop_exits:
         fig.add_trace(go.Scatter(
-            x=[t.exit_date for t in trailing_stop_exits],
-            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for t in trailing_stop_exits],
+            x=[t.exit_date for _, t in trailing_stop_exits],
+            y=[ohlc.loc[t.exit_date, "high"] * (1 + MARKER_PAD_PERCENT) for _, t in trailing_stop_exits],
             mode="markers", name="Sell (trailing stop)",
             marker=dict(symbol="diamond", color=theme.categorical[4], size=9, line=marker_line),
-            hovertext=[hover_exit(t) for t in trailing_stop_exits], hoverinfo="none",
+            hovertext=[hover_exit(t) for _, t in trailing_stop_exits], hoverinfo="none",
+            meta={"tradeIdx": [i for i, _ in trailing_stop_exits]},
         ))
         legend_items.append(("Sell (trailing stop)", theme.categorical[4], "diamond"))
 
@@ -4738,7 +5768,10 @@ def _add_trade_markers(
     # TrailingStop.current_milestone) can log several of these across a
     # single trade's life, independent of whether/when the stop eventually
     # fires, so this doesn't just reuse trailing_stop_exits above.
-    milestone_events = [(date, milestone, stop) for t in trades for (date, milestone, stop) in t.milestone_events]
+    milestone_events = [
+        (date, milestone, stop, raw_stop)
+        for t in trades for (date, milestone, stop, raw_stop) in t.milestone_events
+    ]
     if milestone_events:
         fig.add_trace(go.Scatter(
             x=[e[0] for e in milestone_events],
@@ -4759,13 +5792,15 @@ def _add_trade_markers(
             textposition="middle center",
             textfont=dict(color=theme.categorical[4], size=13, family=FONT_FAMILY),
             hovertext=[
-                f"Milestone {milestone} reached -- stop raised to ${stop:.2f}"
-                for _, milestone, stop in milestone_events
+                f"Milestone {milestone} reached -- stop raised to ${raw_stop:.2f}"
+                for _, milestone, stop, raw_stop in milestone_events
             ],
             hoverinfo="none",
             # Read directly by _INTERACTION_SCRIPT (not regex-parsed out of
-            # hovertext) to draw the press-and-hold soft-red stop-price line.
-            customdata=[stop for _, _, stop in milestone_events],
+            # hovertext) to draw the press-and-hold soft-red stop-price line
+            # -- raw_stop (not stop) since it's drawn against the price
+            # panel's own raw-scale candlestick/line.
+            customdata=[raw_stop for _, _, _, raw_stop in milestone_events],
         ))
         legend_items.append(("Milestone", theme.categorical[4], "circle"))
     return legend_items

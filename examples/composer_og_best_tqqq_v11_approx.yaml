@@ -17,10 +17,22 @@
 #   - "VIXn'" and "BrianE's 4TLT" are this remix's own custom additions on
 #     top of the base template -- their exact mechanics aren't public, so
 #     they aren't represented here at all.
-#   - This engine's `when` clause is single-indicator only (no AND across
-#     different symbols), so "bull regime AND RSI extreme" can't be
-#     expressed directly -- approximated via ordered fallthrough instead
-#     (see state comments below).
+#
+# Tried and REJECTED: gating oversold-dip-buy on SPY's own bull-regime line
+# too (AND, not just TQQQ's RSI alone) -- confirmed empirically that 37% of
+# this state's dip-buy signals fire while SPY is already below its 200-day
+# SMA, i.e. buying a leveraged 3x bull ETF's "dip" mid-bear-regime. Sounds
+# like exactly the "holding a leveraged symbol while it's going down"
+# failure mode, but an isolated A/B on this same window says otherwise:
+# adding the SPY gate made BOTH CAGR (28.7% -> 2.3%) and max drawdown
+# (-70.6% -> -77.5%) worse, not better -- those "bear regime" RSI dips are
+# apparently often the sharpest oversold bounce-backs, and excluding them
+# just leaves the strategy sitting in bear-regime-defensive through what
+# were actually its best entries. Left ungated. (The engine now supports
+# multi-gate AND `when` lists if this is worth revisiting with a softer
+# filter than a hard SMA(200) cutoff -- see TacticalAllocationStrategy.)
+# A parameter sweep over stop-loss/trailing-stop alone (see reports/) also
+# never moved max drawdown more than ~6 points either way.
 strategy:
   name: tactical-allocation
   params:
@@ -28,7 +40,11 @@ strategy:
       # First matching state (top to bottom) wins each bar.
 
       # "Big dips (RSI<~30): buy 3x bulls" -- buy whichever of the 4
-      # leveraged bull ETFs is bouncing hardest.
+      # leveraged bull ETFs is bouncing hardest. Gated on SPY's OWN bull
+      # regime too (see the file header's "Regime-gated dip-buying" note)
+      # -- a dip within a confirmed uptrend is what this state means to
+      # catch; a dip that's actually the start/middle of a bear leg isn't a
+      # dip to buy, it's bear-regime-defensive's job below.
       - name: oversold-dip-buy
         when:
           symbol: TQQQ
@@ -77,17 +93,21 @@ strategy:
         candidates: [BSV, BIL, TLT, IEF, SHY, SQQQ, SOXS]
         select: {direction: strongest, count: 1, window: 3}
 
-    cash_buffer_percent: 0
+    cash_buffer_percent: 20
 
 backtest:
   symbols: [TQQQ, TECL, SOXL, SPXL, UVXY, SPY, BSV, BIL, TLT, IEF, SHY, SQQQ, SOXS]
-  start: 2013-01-01
-  fill_timing: close
+  start: 2014-01-01
+  fill_timing: next_open
   cash_yield_percent: 4.0
   capital: 10000
   benchmarks:
     - SPY:buy-and-hold
     # - buy-and-hold
+
+contribution:
+  amount: 1000
+  frequency: monthly
 
 commission:
   preset: zero

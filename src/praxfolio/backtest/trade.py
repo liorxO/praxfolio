@@ -29,6 +29,16 @@ class Trade:
 
     entry_date: pd.Timestamp
     entry_price: float
+    # entry_price/exit_price/shares below all stay on Yahoo's split-adjusted
+    # scale, needed for continuity in every $/% calculation on this class
+    # (pnl, return_percent, r_multiple, MFE/MAE...) -- see
+    # BarSeries.raw_closes' own docstring for why that scale alone can look
+    # nonsensical (a billions-of-dollars entry_price, a fraction-of-a-share
+    # count) for a heavily reverse-split symbol like UVXY. raw_entry_price/
+    # raw_exit_price are the as-traded, real-dollar equivalents -- purely
+    # for DISPLAY (chart Y-positions, trades table, tooltips); nothing here
+    # recomputes pnl/return_percent/etc. from them.
+    raw_entry_price: float
     shares: float
     entry_commission: float
     entry_explanation: str
@@ -38,6 +48,7 @@ class Trade:
 
     exit_date: pd.Timestamp | None = None
     exit_price: float | None = None
+    raw_exit_price: float | None = None
     exit_commission: float | None = None
     exit_reason: Literal["signal", "stop_loss", "trailing_stop"] | None = None
     exit_explanation: str | None = None
@@ -64,14 +75,28 @@ class Trade:
     # a standard deviation to be defined (fewer than 2 return observations,
     # i.e. entry and exit on the same or adjacent bars).
 
-    milestone_events: list[tuple[pd.Timestamp, int, float]] = field(default_factory=list)
-    # (date, milestone_number, stop_level) recorded each time a
-    # milestone-based trailing stop's milestone count increased while this
-    # trade was open (see TrailingStop.current_milestone) -- purely for
-    # chart annotation ("i" markers showing where the ratchet advanced), not
-    # consumed by any calculation. Empty for trades without a milestone-based
-    # trailing stop.
+    milestone_events: list[tuple[pd.Timestamp, int, float, float]] = field(default_factory=list)
+    # (date, milestone_number, stop_level, raw_stop_level) recorded each time
+    # a milestone-based trailing stop's milestone count increased while this
+    # trade was open (see TrailingStop.current_milestone) -- stop_level (the
+    # adjusted-scale one) is also read by ReentryPolicy for actual reentry
+    # decisions (see LastExit.milestone_events), so it must stay untouched;
+    # raw_stop_level is purely for chart annotation ("i" markers showing
+    # where the ratchet advanced), not consumed by any calculation. Empty
+    # for trades without a milestone-based trailing stop.
 
     @property
     def is_open(self) -> bool:
         return self.exit_date is None
+
+    @property
+    def raw_shares(self) -> float:
+        """The real, as-traded share count as of entry -- see
+        raw_entry_price's own note for why `shares` alone, on the adjusted
+        scale, can read as a nonsensical fraction for a heavily
+        reverse-split symbol. Derived rather than stored: shares*entry_price
+        and raw_shares*raw_entry_price are the same real dollar amount by
+        construction (see walk.py's entries loop), so this recovers cleanly
+        from the three already-recorded fields without walk.py needing to
+        track it separately."""
+        return self.shares * self.entry_price / self.raw_entry_price

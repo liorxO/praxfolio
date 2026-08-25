@@ -42,7 +42,7 @@ class LastExit:
     # TrailingStop.current_milestone to return a real number), so this is a
     # real, reachable case, not just a theoretical one -- see
     # TrailingStopRecoveryReentryPolicy.milestones_back.
-    milestone_events: tuple[tuple[pd.Timestamp, int, float], ...] = ()
+    milestone_events: tuple[tuple[pd.Timestamp, int, float, float], ...] = ()
 
 
 class ReentryPolicy(ABC):
@@ -248,7 +248,9 @@ class TrailingStopRecoveryReentryPolicy(ReentryPolicy):
         # milestone actually observed each bar), so an exact match on
         # target_milestone isn't guaranteed to exist.
         candidates = [
-            stop_level for _, milestone, stop_level in last_exit.milestone_events if milestone <= target_milestone
+            stop_level
+            for _, milestone, stop_level, _ in last_exit.milestone_events
+            if milestone <= target_milestone
         ]
         if candidates:
             return max(candidates)

@@ -176,31 +176,81 @@ class _CompareGate:
         )
 
 
+_Gate = IndicatorRequirement | _BreadthGate | _CompareGate
+# One state's `when` used to be exactly one of these (or none, the
+# unconditional fallback) -- now a LIST of them, ANDed together, so a state
+# can require e.g. "SPY confirmed bull regime AND TQQQ RSI oversold" at
+# once instead of just the single-gate version of either alone. This is the
+# generalization this file's own docstring (and the composer_og_best_tqqq
+# example's header comment) used to call out as a known gap: "the engine's
+# `when` clause is single-indicator only... approximated via ordered
+# fallthrough instead." A one-element list behaves identically to the old
+# single-gate shape (see _parse_gates), so every existing config keeps
+# working unchanged.
+
+
+def _gate_trigger(gate: _Gate, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
+    if isinstance(gate, IndicatorRequirement):
+        return gate.trigger(universe[gate.symbol]).reindex(calendar, fill_value=False)
+    return gate.trigger(universe, calendar)  # _BreadthGate | _CompareGate share this same signature
+
+
+def _gate_condition_parts(gate: _Gate) -> _Parts:
+    if isinstance(gate, IndicatorRequirement):
+        return [(gate.symbol, "symbol"), (": ", "text"), (gate.describe_config(), "indicator")]
+    return gate.condition_parts()
+
+
+def _gate_describe(gate: _Gate, universe: dict[str, BarSeries], calendar: pd.Index, t: pd.Timestamp) -> str:
+    if isinstance(gate, IndicatorRequirement):
+        return gate.describe(universe[gate.symbol], t)
+    return gate.describe(universe, calendar, t)
+
+
+def _parse_gate(state_name: str, raw: dict) -> _Gate:
+    """One entry of a state's `when` list (or its bare single-dict form,
+    already normalized to a 1-element list by the caller) -- dispatches to
+    whichever of the three gate shapes it matches, same rules as before
+    this file supported ANDing more than one together."""
+    raw = dict(raw)
+    if "compare" in raw:
+        return _CompareGate(**raw["compare"])
+    if "symbols" in raw:
+        require = raw.pop("require", [])
+        return _BreadthGate(
+            symbols=raw["symbols"],
+            indicator=raw.get("indicator", "rsi"),
+            indicator_period=raw.get("indicator_period", 14),
+            conditions=[Condition(**c) for c in require],
+        )
+    requirement = IndicatorRequirement(**raw)
+    if requirement.symbol is None:
+        raise ValueError(f"state '{state_name}' 'when' clause needs an explicit 'symbol'")
+    return requirement
+
+
 @dataclass
 class _AllocationState:
     """One parsed entry of TacticalAllocationStrategy's own `states` list --
     see that class's own docstring for the YAML shape this is built from.
-    Exactly one of requirement/breadth/compare/(none, meaning "always
-    matches") gates this state -- see TacticalAllocationStrategy.__post_init__
-    for how a raw `when` dict is dispatched to the right one."""
+    `gates` (possibly empty, meaning "always matches") are ANDed together --
+    see TacticalAllocationStrategy.__post_init__/_parse_gates for how a raw
+    `when` dict-or-list is parsed into this list."""
 
     name: str
     candidates: list[str]
-    requirement: IndicatorRequirement | None
-    breadth: _BreadthGate | None
-    compare: _CompareGate | None
+    gates: list[_Gate]
     select_direction: str
     select_count: int
     select_window: int
 
     def matches(self, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
-        if self.requirement is not None:
-            return self.requirement.trigger(universe[self.requirement.symbol]).reindex(calendar, fill_value=False)
-        if self.breadth is not None:
-            return self.breadth.trigger(universe, calendar)
-        if self.compare is not None:
-            return self.compare.trigger(universe, calendar)
-        return pd.Series(True, index=calendar)  # no `when` at all -- unconditional catch-all
+        if not self.gates:
+            return pd.Series(True, index=calendar)  # no `when` at all -- unconditional catch-all
+        result = _gate_trigger(self.gates[0], universe, calendar)
+        for gate in self.gates[1:]:
+            result = result & _gate_trigger(gate, universe, calendar)
+        return result
 
     @property
     def is_fallback(self) -> bool:
@@ -209,23 +259,21 @@ class _AllocationState:
         pipeline diagram to decide whether it needs to draw a trailing
         implicit "cash" node (only when the LAST state can still fail to
         match, i.e. isn't already a fallback itself)."""
-        return self.requirement is None and self.breadth is None and self.compare is None
+        return not self.gates
 
     def condition_parts(self) -> _Parts:
-        if self.requirement is not None:
-            return [
-                (self.requirement.symbol, "symbol"), (": ", "text"),
-                (self.requirement.describe_config(), "indicator"),
-            ]
-        if self.breadth is not None:
-            return self.breadth.condition_parts()
-        if self.compare is not None:
-            return self.compare.condition_parts()
-        # No `when` at all -- this state is the unconditional catch-all
-        # (see is_fallback/matches above). "DEFAULT" is its own "kind" (not
-        # "text") so the chart layer can badge it distinctly -- this is the
-        # direct answer to "what happens if nothing above matched".
-        return [("DEFAULT", "default"), (" — always matches (nothing earlier fired)", "text")]
+        if not self.gates:
+            # No `when` at all -- this state is the unconditional catch-all
+            # (see is_fallback/matches above). "DEFAULT" is its own "kind"
+            # (not "text") so the chart layer can badge it distinctly --
+            # the direct answer to "what happens if nothing above matched".
+            return [("DEFAULT", "default"), (" — always matches (nothing earlier fired)", "text")]
+        parts: _Parts = []
+        for i, gate in enumerate(self.gates):
+            if i:
+                parts.append((" AND ", "text"))
+            parts.extend(_gate_condition_parts(gate))
+        return parts
 
     def describe(self, universe: dict[str, BarSeries], calendar: pd.Index, t: pd.Timestamp) -> str:
         """Same wording as condition_parts(), but with the actual computed
@@ -233,13 +281,9 @@ class _AllocationState:
         needs (WHY this specific bar matched), vs. condition_parts()'s
         static, bar-independent rule (used by the chart's pipeline diagram
         instead)."""
-        if self.requirement is not None:
-            return self.requirement.describe(universe[self.requirement.symbol], t)
-        if self.breadth is not None:
-            return self.breadth.describe(universe, calendar, t)
-        if self.compare is not None:
-            return self.compare.describe(universe, calendar, t)
-        return "DEFAULT -- always matches (nothing earlier fired)"
+        if not self.gates:
+            return "DEFAULT -- always matches (nothing earlier fired)"
+        return " AND ".join(_gate_describe(gate, universe, calendar, t) for gate in self.gates)
 
     def pick_description(self) -> str:
         """Plain-text mirror of pick_parts() for a buy/sell reason string --
@@ -288,9 +332,11 @@ class TacticalAllocationStrategy(Strategy):
     strategy holds nothing that bar (flat/cash) -- it does NOT carry the
     previous bar's pick forward.
 
-    `when` is exactly ONE of three shapes (no OrGroup/AndGroup nesting
-    across them yet -- add that generalization if/when a real config needs
-    e.g. "breadth OR compare" as a single state's gate):
+    `when` is a single gate, or a LIST of gates ANDed together (e.g. "SPY
+    confirmed bull regime AND TQQQ RSI oversold" -- gating a leveraged-bull
+    dip-buy on the broader regime too, not just the dip alone). Each gate is
+    exactly ONE of three shapes (still no OR across gates -- add that
+    generalization if/when a real config needs it):
       - {symbol, indicator, indicator_period, require: [...]} -- single-
         symbol threshold/crossing/slope, same IndicatorRequirement
         IndicatorThresholdStrategy's own buy/sell conditions use.
@@ -336,25 +382,14 @@ class TacticalAllocationStrategy(Strategy):
             if raw:
                 raise ValueError(f"state '{name}' has unknown field(s): {', '.join(raw)}")
 
-            requirement: IndicatorRequirement | None = None
-            breadth: _BreadthGate | None = None
-            compare: _CompareGate | None = None
+            # `when` is either a single gate dict (the original shape,
+            # every existing config) or a list of them, ANDed together --
+            # normalized to a list here so _parse_gate below handles both
+            # uniformly.
+            gates: list[_Gate] = []
             if when is not None:
-                when = dict(when)
-                if "compare" in when:
-                    compare = _CompareGate(**when["compare"])
-                elif "symbols" in when:
-                    require = when.pop("require", [])
-                    breadth = _BreadthGate(
-                        symbols=when["symbols"],
-                        indicator=when.get("indicator", "rsi"),
-                        indicator_period=when.get("indicator_period", 14),
-                        conditions=[Condition(**c) for c in require],
-                    )
-                else:
-                    requirement = IndicatorRequirement(**when)
-                    if requirement.symbol is None:
-                        raise ValueError(f"state '{name}' 'when' clause needs an explicit 'symbol'")
+                when_list = when if isinstance(when, list) else [when]
+                gates = [_parse_gate(name, raw_gate) for raw_gate in when_list]
 
             select_direction = select.get("direction", "strongest")
             if select_direction not in _SELECT_DIRECTIONS:
@@ -381,7 +416,7 @@ class TacticalAllocationStrategy(Strategy):
 
             parsed.append(
                 _AllocationState(
-                    name, list(candidates), requirement, breadth, compare,
+                    name, list(candidates), gates,
                     select_direction, select_count, select_window,
                 )
             )
@@ -394,12 +429,11 @@ class TacticalAllocationStrategy(Strategy):
     def warmup_bars(self) -> int:
         periods = []
         for state in self._states:
-            if state.requirement is not None:
-                periods.append(state.requirement.indicator_period + state.requirement.confirm_bars_needed)
-            if state.breadth is not None:
-                periods.append(state.breadth.indicator_period + state.breadth.confirm_bars_needed)
-            if state.compare is not None:
-                periods.append(state.compare.window)
+            for gate in state.gates:
+                if isinstance(gate, (IndicatorRequirement, _BreadthGate)):
+                    periods.append(gate.indicator_period + gate.confirm_bars_needed)
+                elif isinstance(gate, _CompareGate):
+                    periods.append(gate.window)
             if state.select_count > 1 or len(state.candidates) > 1:
                 periods.append(state.select_window)
         return max(periods) if periods else 0

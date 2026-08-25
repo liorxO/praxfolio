@@ -1,0 +1,68 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      - name: oversold-dip-buy
+        when:
+          symbol: TQQQ
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: below
+              value: 30
+        candidates: [TQQQ, TECL, SOXL, SPXL]
+        select: {direction: strongest, count: 1, window: 10}
+
+      - name: overbought-hedge
+        when:
+          symbol: TQQQ
+          indicator: rsi
+          indicator_period: 10
+          require:
+            - condition: above
+              value: 80
+        candidates: [UVXY]
+
+      - name: fast-derisk
+        when:
+          symbol: TQQQ
+          indicator: sma
+          indicator_period: 50
+          require:
+            - condition: below
+              value: 0
+              sustained: true
+        candidates: [BSV, BIL, SHY]
+        select: {direction: strongest, count: 1, window: 20}
+
+      - name: bull-regime-hold
+        when:
+          symbol: SPY
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: above
+              value: 0
+        candidates: [TQQQ]
+
+      - name: bear-regime-defensive
+        candidates: [BSV, BIL, SHY]
+        select: {direction: strongest, count: 1, window: 3}
+
+    cash_buffer_percent: 10
+
+backtest:
+  symbols: [TQQQ, TECL, SOXL, SPXL, UVXY, SPY, BSV, BIL, TLT, IEF, SHY, SQQQ, SOXS]
+  start: 2025-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - SPY:buy-and-hold
+
+contribution:
+  amount: 500
+  frequency: monthly
+
+commission:
+  preset: zero

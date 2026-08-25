@@ -51,11 +51,61 @@ class YahooDataSource(DataSource):
                 "Check the ticker symbol and date range."
             )
 
+        df = self._normalize(raw)
+        df = self._add_raw_prices(df, request)
         return BarSeries(
             symbol=request.symbol,
             resolution=request.resolution,
-            df=self._normalize(raw),
+            df=df,
         )
+
+    def _add_raw_prices(self, df: pd.DataFrame, request: DataRequest) -> pd.DataFrame:
+        """Adds the as-traded open/high/low/close -- split-adjusted (so it
+        stays continuous across a split, no artificial jump) but NOT
+        dividend-adjusted -- alongside the existing fully-adjusted ones
+        used everywhere else. See BarSeries.raw_closes' own docstring for
+        why walk.py's entries loop and the price charts need this literal,
+        matches-what-a-real-chart-shows scale instead.
+
+        Sourced from a second request with auto_adjust=False: Yahoo/
+        yfinance always keeps OHLC split-adjusted regardless of that flag
+        (confirmed empirically -- no discontinuity on a split date), only
+        the dividend adjustment toggles on it. That makes this "Close" the
+        one that matches a real chart (e.g. TradingView's default view),
+        whereas `df`'s own "close" above (auto_adjust=True) is ALSO
+        dividend-adjusted -- needed for indicator/return continuity, but
+        wrong for a literal dollar-for-dollar price display: naively
+        reconstructing a "raw" price by re-applying a split ratio on top
+        of that already-split-adjusted column double-adjusts it, inflating
+        (or for a reverse split, deflating) every older bar.
+
+        Best-effort: any failure on this second request (rate limit,
+        transient network error) just leaves `df` without the raw_*
+        columns, so raw_closes/raw_opens fall back to the adjusted series
+        -- identical to today's behavior, never a hard failure over a
+        purely-additive enhancement."""
+        try:
+            unadjusted = yf.download(
+                request.symbol,
+                start=request.start,
+                end=request.end,
+                interval=request.resolution.yfinance_interval,
+                auto_adjust=False,
+                progress=False,
+            )
+        except Exception:
+            return df
+        if unadjusted is None or unadjusted.empty:
+            return df
+        if isinstance(unadjusted.columns, pd.MultiIndex):
+            unadjusted.columns = unadjusted.columns.get_level_values(0)
+        unadjusted.index = pd.to_datetime(unadjusted.index, utc=True)
+        df = df.copy()
+        df["raw_open"] = unadjusted["Open"].reindex(df.index)
+        df["raw_high"] = unadjusted["High"].reindex(df.index)
+        df["raw_low"] = unadjusted["Low"].reindex(df.index)
+        df["raw_close"] = unadjusted["Close"].reindex(df.index)
+        return df
 
     def get_symbol_info(self, symbol: str) -> SymbolInfo:
         # Best-effort only -- yfinance's .info hits a separate endpoint from

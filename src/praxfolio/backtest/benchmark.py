@@ -162,6 +162,18 @@ class Benchmark:
 
     trades: list[Trade]
 
+    contributions: pd.Series
+    # Per-bar contributed dollar amount, aligned 1:1 with `equity` (0.0 on
+    # every non-contribution bar) -- see walk()'s own return value. All-
+    # zero when this run had no contribution schedule configured. Needed
+    # (not just Metrics.total_contributed's single summary number) by the
+    # Equity chart's Candles view (see _equity_period_candles), which nets
+    # a period's own contribution back out of that CANDLE's return% --
+    # otherwise a benchmark's period return would jump the same way a raw
+    # equity.pct_change() would on a contribution bar (see
+    # compute_metrics's own docstring for the identical reasoning applied
+    # to Sharpe/volatility).
+
     is_same_universe: bool = False
     # True for exactly the "<traded symbols>: Buy & Hold" kind described
     # above (opted into via BUY_AND_HOLD_BENCHMARK), False for every

@@ -33,6 +33,8 @@ class BacktestConfig:
     fill_timing: FillTiming
     allow_fractional_shares: bool
     cash_yield_percent: float | None
+    contribution_amount: float | None
+    contribution_frequency: str | None
     benchmark_symbols: list[str]
     commission: CommissionSchedule
     commission_description: str
@@ -122,6 +124,19 @@ def load_config(path: Path) -> BacktestConfig:
         else AlwaysReentryPolicy()
     )
 
+    # [contribution] -- another top-level table, sibling of [stop]/
+    # [reentry_policy] above -- a periodic DCA deposit, engine-level like
+    # cash_yield_percent (see BacktestConfig.contribution_amount), not a
+    # strategy param. enabled: false is the same toggle-not-delete
+    # convention as [stop]/[reentry_policy]: it leaves amount/frequency in
+    # place so the deposit can be switched off for a run without losing its
+    # configured values. amount is required to actually turn contributions
+    # on -- an [contribution] table with no amount (or enabled=false)
+    # behaves exactly like an absent table.
+    contrib_cfg = data.get("contribution", {})
+    contribution_amount = contrib_cfg.get("amount") if contrib_cfg.get("enabled", True) else None
+    contribution_frequency = contrib_cfg.get("frequency", "monthly") if contribution_amount else None
+
     strategy_name = data["strategy"]["name"]
     strategy_cls = resolve_strategy(strategy_name)
     strategy_params = {
@@ -158,6 +173,8 @@ def load_config(path: Path) -> BacktestConfig:
         fill_timing=FillTiming(bt.get("fill_timing", "close")),
         allow_fractional_shares=bt.get("allow_fractional_shares", False),
         cash_yield_percent=bt.get("cash_yield_percent"),
+        contribution_amount=contribution_amount,
+        contribution_frequency=contribution_frequency,
         benchmark_symbols=bt.get("benchmarks", ["SPY"]),
         commission=commission,
         commission_description=commission_name,

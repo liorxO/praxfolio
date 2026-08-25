@@ -84,13 +84,18 @@ class PriceChart:
             )
         else:
             fig = make_subplots(rows=1, cols=1)
+        # Raw (as-traded) OHLC, not the split-adjusted bars.df columns --
+        # see BarSeries.raw_closes for why the adjusted scale alone can look
+        # like billions of dollars for a heavily reverse-split symbol
+        # (UVXY, SOXS, ...) once enough history is in view.
+        raw = bars.raw_ohlc
         fig.add_trace(
             go.Candlestick(
-                x=bars.df.index,
-                open=bars.df["open"],
-                high=bars.df["high"],
-                low=bars.df["low"],
-                close=bars.df["close"],
+                x=raw.index,
+                open=raw["open"],
+                high=raw["high"],
+                low=raw["low"],
+                close=raw["close"],
                 name=bars.symbol,
                 showlegend=False,
             ),
@@ -116,7 +121,12 @@ class PriceChart:
             fig.add_trace(
                 go.Scatter(
                     x=bars.df.index,
-                    y=trace.values,
+                    # Converted onto the same raw scale as the candlestick
+                    # above (see BarSeries.to_raw) -- these overlay the SAME
+                    # $ y-axis, and an SMA/Bollinger-Band value computed from
+                    # bars.closes would otherwise be wildly off-scale from a
+                    # heavily reverse-split symbol's now-raw candles.
+                    y=bars.to_raw(trace.values),
                     mode="lines",
                     name=trace.name,
                     legendgroup=trace.group,
@@ -143,10 +153,19 @@ class PriceChart:
     def _overlay(series: list[BarSeries], basis: Basis = Basis.PRICE) -> go.Figure:
         fig = go.Figure()
         for bars in series:
+            # Basis.PRICE shows a literal $ price, so it needs the raw/
+            # as-traded close (see BarSeries.raw_closes) or a heavily
+            # reverse-split symbol reads as billions of dollars. INDEXED/
+            # RETURN/LOG_RETURN all divide by this series' own first value
+            # (see apply_basis) and NEED the split-adjusted close instead --
+            # raw would fake a huge jump/drop at every split inside the
+            # displayed window, which adjusted is specifically built to
+            # avoid.
+            prices = bars.raw_closes if basis is Basis.PRICE else bars.closes
             fig.add_trace(
                 go.Scatter(
                     x=bars.df.index,
-                    y=apply_basis(bars.closes, basis),
+                    y=apply_basis(prices, basis),
                     mode="lines",
                     name=bars.symbol,
                 )

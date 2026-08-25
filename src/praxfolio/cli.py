@@ -127,7 +127,7 @@ def show(
         series.append(bars)
         typer.echo(
             f"{bars.symbol}: {len(bars)} bars ({bars.start:%Y-%m-%d} to "
-            f"{bars.end:%Y-%m-%d}), last close {bars.closes.iloc[-1]:.2f}"
+            f"{bars.end:%Y-%m-%d}), last close {bars.raw_closes.iloc[-1]:.2f}"
         )
 
     if comparison_basis is not Basis.PRICE and len(series) == 1:
@@ -161,7 +161,7 @@ def show(
                 )
             )
 
-    name = "-".join(b.symbol for b in series)
+    name = _symbols_tag([b.symbol for b in series])
     date_range = f"{series[0].start:%Y-%m-%d}_{series[0].end:%Y-%m-%d}"
     filename = f"{name}_{res.value}_{date_range}"
     tags = list(dict.fromkeys(trace.group for trace in indicators))
@@ -287,7 +287,7 @@ def _fetch_universe(
     for bars in universe.values():
         typer.echo(
             f"{bars.symbol}: {len(bars)} bars ({bars.start:%Y-%m-%d} to "
-            f"{bars.end:%Y-%m-%d}), last close {bars.closes.iloc[-1]:.2f}"
+            f"{bars.end:%Y-%m-%d}), last close {bars.raw_closes.iloc[-1]:.2f}"
         )
 
     # Fetches extra history before common_start purely so the strategy's own
@@ -469,6 +469,17 @@ def backtest(
         "Omit to disable (idle cash earns nothing, the default). Applied to the strategy AND every "
         "Buy & Hold benchmark alike.",
     ),
+    contribution_amount: Optional[float] = typer.Option(
+        None, "--contribution-amount",
+        help="Add this many dollars to cash on a periodic schedule (see --contribution-frequency), modeling a "
+        "real DCA deposit -- the strategy invests it same as any other cash. Omit to disable (a single lump-sum "
+        "--capital and nothing more, the default). Applied to the strategy AND every Buy & Hold benchmark alike.",
+    ),
+    contribution_frequency: str = typer.Option(
+        "monthly", "--contribution-frequency",
+        help="How often --contribution-amount is added: daily, weekly, monthly, or yearly. Only matters if "
+        "--contribution-amount is set",
+    ),
     commission: str = typer.Option(
         "alpaca", "--commission",
         help="Commission schedule: alpaca, ibkr-fixed, ibkr-tiered, zero, per-share, percentage",
@@ -536,6 +547,8 @@ def backtest(
         commission_description = cfg.commission_description
         resolved_include_regulatory_fees = cfg.include_regulatory_fees
         resolved_cash_yield_percent = cfg.cash_yield_percent
+        resolved_contribution_amount = cfg.contribution_amount
+        resolved_contribution_frequency = cfg.contribution_frequency
         resolved_description = cfg.description
         # trailing_stop/reentry_policy still aren't plumbed into config mode
         # (no [trailing_stop]/[reentry_policy] table read anywhere above) --
@@ -627,6 +640,8 @@ def backtest(
         commission_description = commission
         resolved_include_regulatory_fees = not no_regulatory_fees
         resolved_cash_yield_percent = cash_yield_percent
+        resolved_contribution_amount = contribution_amount
+        resolved_contribution_frequency = contribution_frequency if contribution_amount else None
         benchmark_symbols = [] if no_benchmark else benchmark
         # No CLI flag for a report description in flag mode -- --config is
         # the only way to set one today (see BacktestConfig.description).
@@ -655,6 +670,8 @@ def backtest(
         fill_timing=resolved_fill_timing,
         allow_fractional_shares=resolved_allow_fractional_shares,
         cash_yield_percent=resolved_cash_yield_percent,
+        contribution_amount=resolved_contribution_amount,
+        contribution_frequency=resolved_contribution_frequency,
     )
     with console.status("Running backtest..."):
         result = engine.run(
@@ -663,20 +680,32 @@ def backtest(
         )
 
     sm, ss = result.strategy_metrics, result.strategy_trade_statistics
+    # "contributed $X" only when configured -- keeps the summary line
+    # unchanged for every run that doesn't use this feature.
+    contrib_suffix = (
+        f"  contributed ${sm.total_contributed - result.initial_capital:,.2f}"
+        if resolved_contribution_amount
+        else ""
+    )
     typer.echo(
         f"Strategy:  total return {sm.total_return:+.2%}  CAGR {sm.cagr:+.2%}  "
         f"Sharpe {sm.sharpe:.2f}  volatility {sm.volatility:.2%}  max DD {sm.max_drawdown:.2%}  "
-        f"trades {ss.num_trades}  win rate {ss.win_rate_percent:.1f}%  fees ${sm.total_fees_paid:,.2f}"
+        f"trades {ss.num_trades}  win rate {ss.win_rate_percent:.1f}%  fees ${sm.total_fees_paid:,.2f}{contrib_suffix}"
     )
     for bench in result.benchmarks:
         bm, bs = bench.metrics, bench.trade_statistics
+        bench_contrib_suffix = (
+            f"  contributed ${bm.total_contributed - result.initial_capital:,.2f}"
+            if resolved_contribution_amount
+            else ""
+        )
         typer.echo(
             f"{bench.label}: total return {bm.total_return:+.2%}  CAGR {bm.cagr:+.2%}  "
             f"Sharpe {bm.sharpe:.2f}  volatility {bm.volatility:.2%}  max DD {bm.max_drawdown:.2%}  "
-            f"trades {bs.num_trades}  fees ${bm.total_fees_paid:,.2f}"
+            f"trades {bs.num_trades}  fees ${bm.total_fees_paid:,.2f}{bench_contrib_suffix}"
         )
 
-    name = "-".join(result.symbols)
+    name = _symbols_tag(result.symbols)
     date_range = f"{result.start:%Y-%m-%d}_{result.end:%Y-%m-%d}"
     filename = f"{name}_{res.value}_{date_range}_backtest-{resolved_strategy_name}"
     if isinstance(strategy, SMAThresholdStrategy):
@@ -732,6 +761,8 @@ def backtest(
         filename += "-fractional"
     if resolved_cash_yield_percent is not None:
         filename += f"-cashYield{_fmt(resolved_cash_yield_percent)}"
+    if resolved_contribution_amount:
+        filename += f"-contrib{_fmt(resolved_contribution_amount)}{resolved_contribution_frequency}"
     path = out / f"{filename}.html"
     EquityChart(result, symbol_info=symbol_info, description=resolved_description).to_html(path, open_browser=not no_open)
     typer.secho(f"Chart written to {path}", fg=typer.colors.GREEN)
@@ -1083,7 +1114,7 @@ def optimize(
             f"Trades {row.num_trades}  Win {row.win_rate_percent:.1f}%"
         )
 
-    name = "-".join(universe.keys())
+    name = _symbols_tag(list(universe.keys()))
     date_range = f"{common_start:%Y-%m-%d}_{common_end:%Y-%m-%d}"
     filename = f"{name}_{res.value}_{date_range}_optimize-{strategy_name}-{'-'.join(param_names)}"
     out.mkdir(parents=True, exist_ok=True)
@@ -1107,6 +1138,18 @@ def optimize(
         open_browser=not no_open,
     )
     typer.secho(f"Report written to {html_path}", fg=typer.colors.GREEN)
+
+
+def _symbols_tag(symbols: list[str]) -> str:
+    # Mirrors _strategy_label's own >3-symbols cutoff in equity.py -- past
+    # that, spelling out every ticker makes the filename unreadably long
+    # (e.g. a 13-symbol tactical-allocation universe), so it collapses to
+    # just a count instead. The full list is still in the report itself
+    # (Configuration table, page header), so nothing is lost, just not
+    # repeated in the filename.
+    if len(symbols) > 3:
+        return f"{len(symbols)}-symbols"
+    return "-".join(symbols)
 
 
 def _fmt(value: float) -> str:

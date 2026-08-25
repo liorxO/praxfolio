@@ -67,6 +67,17 @@ class Strategy(ABC):
     # user must supply symbols," today's only behavior for every other
     # strategy.
 
+    allow_position_topup: ClassVar[bool] = False
+    # False (every existing strategy, unchanged): a buy trigger for a symbol
+    # that's already held is silently ignored (see walk()'s entries loop) --
+    # a strategy is expected to exit and re-enter (rotate) rather than add
+    # to an open position. BuyAndHoldStrategy is the one exception (see its
+    # own docstring): with periodic contributions configured, it re-fires
+    # its buy trigger on each contribution date specifically so that new
+    # cash buys MORE shares of the same position instead of sitting idle --
+    # walk() blends that into the existing Trade (weighted-average cost
+    # basis) rather than opening a second, independent lot.
+
     @property
     def warmup_bars(self) -> int:
         """How many bars of history before the requested display range this
