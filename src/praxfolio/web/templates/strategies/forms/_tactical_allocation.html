@@ -1,0 +1,21 @@
+<div class="card form-section">
+  <h2>Tactical Allocation parameters</h2>
+  {% set states = params.get('states', []) %}
+  <label class="field combine-field">
+    <span>Cash buffer %</span>
+    <input type="number" step="0.1" name="cash_buffer_percent" value="{{ params.get('cash_buffer_percent', 0) }}">
+  </label>
+  <p class="field-hint">
+    States are evaluated top-to-bottom; the first whose gates all match wins that bar.
+    A state with no gates is an unconditional fallback -- put it last.
+  </p>
+  <div id="states" class="repeat-list" data-next-index="{{ states|length }}">
+    {% for state in states %}
+      {% with index=loop.index0, state=state %}{% include "strategies/partials/_state_row.html" %}{% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost"
+          hx-get="/strategies/builder/tactical-allocation/state-row"
+          hx-vals='js:{index: nextIndex("states")}'
+          hx-target="#states" hx-swap="beforeend">+ Add state</button>
+</div>

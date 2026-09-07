@@ -1,0 +1,24 @@
+<div class="card form-section">
+  <h2>Composer: The Holy Grail parameters</h2>
+  <p class="field-hint">
+    Traded universe is fixed: TQQQ, UVXY, TECL, SOXL, SQQQ, BSV. Every field below is optional —
+    leave blank to use the strategy's own default.
+  </p>
+  <div class="field-grid">
+    <label class="field"><span>Regime symbol</span><input type="text" name="regime_symbol" value="{{ params.get('regime_symbol', '') }}" placeholder="TQQQ"></label>
+    <label class="field"><span>Uptrend symbol</span><input type="text" name="uptrend_symbol" value="{{ params.get('uptrend_symbol', '') }}" placeholder="TQQQ"></label>
+    <label class="field"><span>Overheat symbol</span><input type="text" name="overheat_symbol" value="{{ params.get('overheat_symbol', '') }}" placeholder="UVXY"></label>
+    <label class="field"><span>Bounce primary symbol</span><input type="text" name="bounce_primary_symbol" value="{{ params.get('bounce_primary_symbol', '') }}" placeholder="TECL"></label>
+    <label class="field"><span>Bounce secondary symbol</span><input type="text" name="bounce_secondary_symbol" value="{{ params.get('bounce_secondary_symbol', '') }}" placeholder="SOXL"></label>
+    <label class="field"><span>Hedge symbol A</span><input type="text" name="hedge_symbol_a" value="{{ params.get('hedge_symbol_a', '') }}" placeholder="SQQQ"></label>
+    <label class="field"><span>Hedge symbol B</span><input type="text" name="hedge_symbol_b" value="{{ params.get('hedge_symbol_b', '') }}" placeholder="BSV"></label>
+    <label class="field"><span>Trend window (bars)</span><input type="number" name="trend_window" value="{{ params.get('trend_window', '') }}" placeholder="200"></label>
+    <label class="field"><span>Hedge window (bars)</span><input type="number" name="hedge_window" value="{{ params.get('hedge_window', '') }}" placeholder="20"></label>
+    <label class="field"><span>RSI period</span><input type="number" name="rsi_period" value="{{ params.get('rsi_period', '') }}" placeholder="10"></label>
+    <label class="field"><span>RSI overheat threshold</span><input type="number" step="0.1" name="rsi_overheat_threshold" value="{{ params.get('rsi_overheat_threshold', '') }}" placeholder="79"></label>
+    <label class="field"><span>RSI oversold (primary)</span><input type="number" step="0.1" name="rsi_oversold_primary_threshold" value="{{ params.get('rsi_oversold_primary_threshold', '') }}" placeholder="31"></label>
+    <label class="field"><span>RSI oversold (secondary)</span><input type="number" step="0.1" name="rsi_oversold_secondary_threshold" value="{{ params.get('rsi_oversold_secondary_threshold', '') }}" placeholder="30"></label>
+    <label class="field"><span>Relative strength window (bars)</span><input type="number" name="relative_strength_window" value="{{ params.get('relative_strength_window', '') }}" placeholder="10"></label>
+    <label class="field"><span>Cash buffer %</span><input type="number" step="0.1" name="cash_buffer_percent" value="{{ params.get('cash_buffer_percent', '') }}" placeholder="20"></label>
+  </div>
+</div>

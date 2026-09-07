@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Import examples – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>Import example strategies</h1>
+  <p class="page-subtitle">Load one of this project's example YAML configs straight into your strategy library.</p>
+</div>
+{% if error %}<p class="form-error">{{ error }}</p>{% endif %}
+{% if examples %}
+<table>
+  <thead><tr><th>Name</th><th>Type</th><th>Description</th><th></th></tr></thead>
+  <tbody>
+    {% for ex in examples %}
+    <tr>
+      <td>{{ ex.name }}</td>
+      <td>
+        {{ ex.type_label }}
+        {% if not ex.supported %}<span class="badge badge-error">unsupported type</span>{% endif %}
+      </td>
+      <td class="example-desc">{{ (ex.description or "")|truncate(140) }}</td>
+      <td>
+        {% if ex.already_imported %}
+        <span class="field-hint">already imported</span>
+        {% elif ex.supported %}
+        <form method="post" action="/strategies/import" class="inline-form">
+          <input type="hidden" name="filename" value="{{ ex.filename }}">
+          <button type="submit" class="btn btn-ghost btn-small">Import</button>
+        </form>
+        {% else %}
+        <span class="field-hint">—</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state card"><p>No example files found in <code>examples/</code>.</p></div>
+{% endif %}
+{% endblock %}

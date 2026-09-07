@@ -1,5 +1,5 @@
 from .benchmark import BUY_AND_HOLD_BENCHMARK, Benchmark, BenchmarkSpec, parse_benchmark_spec
-from .config import BacktestConfig, load_config
+from .config import BacktestConfig, config_from_dict, load_config
 from .engine import BacktestEngine
 from .entry_stop import EarlyProfitGuard, EntryStop, resolve_entry_stop
 from .fees import (
@@ -48,12 +48,14 @@ from .trailing_stop import (
     TrailingStop,
     resolve_trailing_stop,
 )
+from .universe import fetch_universe
 
 __all__ = [
     "BacktestEngine",
     "BacktestResult",
     "BacktestConfig",
     "load_config",
+    "config_from_dict",
     "Benchmark",
     "BenchmarkSpec",
     "BUY_AND_HOLD_BENCHMARK",
@@ -100,4 +102,5 @@ __all__ = [
     "parse_sweep_int",
     "sort_key",
     "write_csv",
+    "fetch_universe",
 ]

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Price chart – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>Price chart</h1>
+  <p class="page-subtitle">Look up raw price/indicator charts for one or more symbols, no backtest required.</p>
+</div>
+{% if error %}<p class="form-error">{{ error }}</p>{% endif %}
+<form method="post" action="/charts" class="strategy-form">
+  <div class="card form-section">
+    <div class="field-grid">
+      <label class="field field-wide">
+        <span>Symbols (comma-separated)</span>
+        <input type="text" name="symbols" required placeholder="AAPL, MSFT">
+      </label>
+      <label class="field">
+        <span>Start date</span>
+        <input type="date" name="start" required>
+      </label>
+      <label class="field">
+        <span>End date (optional)</span>
+        <input type="date" name="end">
+      </label>
+      <label class="field">
+        <span>Resolution</span>
+        <select name="resolution">
+          {% for r in ['1d', '1h', '30m', '15m', '5m', '1m'] %}
+          <option value="{{ r }}" {% if r == '1d' %}selected{% endif %}>{{ r }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>SMA overlays, bars (comma-separated, single symbol only)</span>
+        <input type="text" name="sma" placeholder="20, 50">
+      </label>
+      <label class="field">
+        <span>Bollinger Band overlays, bars (comma-separated, single symbol only)</span>
+        <input type="text" name="bbands" placeholder="20">
+      </label>
+      <label class="field-checkbox">
+        <input type="checkbox" name="volume"> Show volume (single symbol only)
+      </label>
+      <label class="field">
+        <span>Comparison basis (multi-symbol only)</span>
+        <select name="basis">
+          <option value="price" selected>Price</option>
+          <option value="indexed">Indexed</option>
+          <option value="return">Return</option>
+          <option value="log-return">Log return</option>
+        </select>
+      </label>
+    </div>
+  </div>
+  <button type="submit" class="btn btn-primary">Show chart</button>
+</form>
+{% endblock %}

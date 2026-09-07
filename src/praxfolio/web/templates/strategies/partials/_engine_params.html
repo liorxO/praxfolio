@@ -1,0 +1,83 @@
+{% set stop = config.get('stop', {}) %}
+{% set entry = stop.get('entry', {}) %}
+{% set guard = entry.get('early_profit_guard', {}) %}
+{% set trailing = stop.get('trailing', {}) %}
+{% set rp = config.get('reentry_policy', {}) %}
+<div class="card form-section">
+  <h2>Stops &amp; re-entry</h2>
+  <div class="field-grid">
+    <label class="field">
+      <span>Stop-loss % below entry (optional)</span>
+      <input type="number" step="0.1" name="stop_loss_percent"
+             value="{{ (-entry.get('percent')) if entry.get('enabled') and entry.get('percent') is not none else '' }}">
+    </label>
+    <label class="field">
+      <span>Early-profit-guard min gain % (optional)</span>
+      <input type="number" step="0.1" name="early_profit_guard_min_gain_percent" value="{{ guard.get('min_gain_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Early-profit-guard stop above entry % (optional)</span>
+      <input type="number" step="0.1" name="early_profit_guard_stop_above_entry_percent" value="{{ guard.get('stop_above_entry_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Trailing stop mode</span>
+      {% set tmode = trailing.get('mode') if trailing.get('enabled') else none %}
+      <select name="trailing_stop_mode">
+        <option value="" {% if not tmode %}selected{% endif %}>None</option>
+        <option value="percent" {% if tmode == 'percent' %}selected{% endif %}>Percent</option>
+        <option value="atr" {% if tmode == 'atr' %}selected{% endif %}>ATR (Chandelier)</option>
+        <option value="gain-capture" {% if tmode == 'gain-capture' %}selected{% endif %}>Gain capture</option>
+        <option value="milestone-gain" {% if tmode == 'milestone-gain' %}selected{% endif %}>Milestone gain</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Trailing stop percent</span>
+      <input type="number" step="0.1" name="trailing_stop_percent" value="{{ trailing.get('percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Trailing ATR period</span>
+      <input type="number" name="trailing_stop_atr_period" value="{{ trailing.get('atr_period', 22) }}">
+    </label>
+    <label class="field">
+      <span>Trailing ATR multiplier</span>
+      <input type="number" step="0.1" name="trailing_stop_atr_multiplier" value="{{ trailing.get('atr_multiplier', 3.0) }}">
+    </label>
+    <label class="field">
+      <span>Gain-capture: price rise %</span>
+      <input type="number" step="0.1" name="trailing_stop_price_rise_percent" value="{{ trailing.get('price_rise_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Gain-capture: stop rise %</span>
+      <input type="number" step="0.1" name="trailing_stop_stop_rise_percent" value="{{ trailing.get('stop_rise_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Milestone-gain: milestone size %</span>
+      <input type="number" step="0.1" name="trailing_stop_milestone_size_percent" value="{{ trailing.get('milestone_size_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Milestone-gain: stop above prev milestone %</span>
+      <input type="number" step="0.1" name="trailing_stop_stop_above_prev_milestone_percent" value="{{ trailing.get('stop_above_prev_milestone_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Re-entry policy</span>
+      {% set rname = rp.get('name', 'always') %}
+      <select name="reentry_policy_name">
+        {% for opt in ['always', 'stop-loss-cooldown', 'trailing-stop-cooldown', 'stop-loss-fresh-confirmation', 'trailing-stop-fresh-confirmation', 'stop-loss-recovery', 'trailing-stop-recovery'] %}
+        <option value="{{ opt }}" {% if opt == rname %}selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>Re-entry cooldown bars (optional)</span>
+      <input type="number" name="reentry_cooldown_bars" value="{{ rp.get('cooldown_bars', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Re-entry buffer % (optional)</span>
+      <input type="number" step="0.1" name="reentry_buffer_percent" value="{{ rp.get('reentry_buffer_percent', '') or '' }}">
+    </label>
+    <label class="field">
+      <span>Re-entry recovery milestones back</span>
+      <input type="number" name="reentry_recovery_milestones_back" value="{{ rp.get('milestones_back', 0) }}">
+    </label>
+  </div>
+</div>

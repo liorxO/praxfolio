@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Strategies – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header-row">
+  <div>
+    <h1>Strategies</h1>
+    <p class="page-subtitle">Your saved strategy library.</p>
+  </div>
+  <div>
+    <a class="btn btn-ghost" href="/strategies/import">Import example</a>
+    <a class="btn btn-primary" href="/strategies/new">+ New strategy</a>
+  </div>
+</div>
+{% if strategies %}
+<table>
+  <thead>
+    <tr><th>Name</th><th>Type</th><th>Symbols</th><th>Updated</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for s in strategies %}
+    <tr>
+      <td><a href="/strategies/{{ s.id }}/edit">{{ s.name }}</a></td>
+      <td>{{ type_labels.get(s.strategy_type, s.strategy_type) }}</td>
+      <td>{{ (s.config_json.get('backtest', {}).get('symbols') or [])|join(', ') }}</td>
+      <td>{{ s.updated_at.strftime('%Y-%m-%d %H:%M') }}</td>
+      <td>
+        <a href="/strategies/{{ s.id }}/run" class="btn btn-ghost btn-small">Run</a>
+        <form method="post" action="/strategies/{{ s.id }}/duplicate" class="inline-form">
+          <button type="submit" class="btn btn-ghost btn-small">Duplicate</button>
+        </form>
+        <form method="post" action="/strategies/{{ s.id }}/delete" class="inline-form"
+              onsubmit="return confirm('Delete strategy \'{{ s.name }}\'?');">
+          <button type="submit" class="btn btn-ghost btn-small">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state card">
+  <p>No strategies yet.</p>
+  <a class="btn btn-primary" href="/strategies/new">Build your first strategy</a>
+</div>
+{% endif %}
+{% endblock %}

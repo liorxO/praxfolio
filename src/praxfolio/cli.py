@@ -27,6 +27,7 @@ from praxfolio.backtest import (
     TrailingStopFreshConfirmationReentryPolicy,
     TrailingStopRecoveryReentryPolicy,
     calmar_ratio,
+    fetch_universe,
     load_config,
     parse_benchmark_spec,
     parse_sweep_float,
@@ -49,6 +50,8 @@ app = typer.Typer(
     help="PraxFolio — market data and strategy backtesting toolkit.",
     no_args_is_help=True,
 )
+web_app = typer.Typer(help="Web UI administration commands.", no_args_is_help=True)
+app.add_typer(web_app, name="web")
 # Data fetches (Yahoo Finance over the network) and the walk itself can take
 # a few seconds with zero terminal output otherwise -- a spinner gives
 # immediate feedback that something is happening rather than an apparent hang.
@@ -197,6 +200,19 @@ def _resolve_benchmarks(raw_specs: list[str]) -> tuple[list[BenchmarkSpec], list
     return specs, external_symbols, warmup_symbols
 
 
+def _cli_status(message: str) -> None:
+    """Adapts fetch_universe's on_status callback to this CLI's own output
+    conventions -- warnings/notes in yellow (matching cli.py's prior
+    inline typer.secho calls), everything else a plain dim line (a static
+    line per update rather than the prior animated console.status spinner,
+    since fetch_universe is now shared with the web UI and can't hold a
+    Rich context manager open across an on_status callback boundary)."""
+    if message.startswith("Warning:") or message.startswith("Note:"):
+        typer.secho(message, fg=typer.colors.YELLOW)
+    else:
+        console.print(message, style="dim")
+
+
 def _fetch_universe(
     symbols: list[str],
     start: datetime,
@@ -207,119 +223,17 @@ def _fetch_universe(
     source: YahooDataSource,
     strategy_mode_benchmark_symbols: set[str] = frozenset(),
 ) -> tuple[dict[str, BarSeries], dict[str, BarSeries], dict[str, SymbolInfo], pd.Timestamp, pd.Timestamp]:
-    """Fetches the traded universe + any external benchmark symbols, trims
-    every one of them to their shared common date range, and extends the
-    traded universe backward with `warmup_bars` of extra history so
-    rolling-window indicators/trailing stops have real values from day 1 of
-    that common range. Shared by `backtest` and `optimize` -- both need the
-    exact same fetch/trim/warmup semantics, just with `warmup_bars` computed
-    differently (a single strategy's own requirement vs. the max across an
-    entire parameter grid -- see optimize's own call site).
-
-    strategy_mode_benchmark_symbols: which of `benchmark_symbols` are used
-    in a mode="strategy" BenchmarkSpec (see _resolve_benchmarks) and so ALSO
-    need the same warmup extension as the traded universe -- a plain
-    buy-and-hold benchmark needs none (see the original reasoning below),
-    but running the real strategy against a benchmark symbol needs its
-    indicators valid from day 1 too, same as the strategy's own universe.
-
-    Returns (universe, benchmark_bars, symbol_info, common_start, common_end).
-    """
-    universe: dict[str, BarSeries] = {}
-    for symbol in symbols:
-        try:
-            request = DataRequest(symbol=symbol, start=start, end=end, resolution=res)
-            with console.status(f"Fetching {symbol}..."):
-                bars = source.get_bars(request)
-        except (DataSourceError, ValueError) as exc:
-            _fail(str(exc))
-        universe[bars.symbol] = bars
-
-    symbol_info: dict[str, SymbolInfo] = {}
-    for symbol in universe:
-        with console.status(f"Looking up {symbol}..."):
-            symbol_info[symbol] = source.get_symbol_info(symbol)
-
-    benchmark_bars: dict[str, BarSeries] = {}
-    for symbol in benchmark_symbols:
-        if symbol.strip().upper() in universe:
-            continue  # already part of the traded universe
-        try:
-            request = DataRequest(symbol=symbol, start=start, end=end, resolution=res)
-            with console.status(f"Fetching benchmark {symbol}..."):
-                bars = source.get_bars(request)
-        except (DataSourceError, ValueError) as exc:
-            _fail(str(exc))
-        benchmark_bars[bars.symbol] = bars
-
-    # Symbols can each have different actual history available (e.g. QQQ only
-    # goes back to 1999 while SPY goes back to 1990) -- yfinance silently
-    # returns whatever range it has rather than erroring on an earlier
-    # request, so without this a benchmark with more history gets extra years
-    # of compounding the traded universe never had to compete over, skewing
-    # CAGR/total-return comparisons. Trim every fetched symbol (traded and
-    # benchmark alike) to their latest common start / earliest common end.
-    all_bars = {**universe, **benchmark_bars}
-    starts = [bars.start for bars in all_bars.values()]
-    common_start = max(starts)
-    common_end = min(bars.end for bars in all_bars.values())
-    if common_start > common_end:
-        _fail("Requested symbols and benchmarks share no overlapping date range")
-    # Compare symbols against each other, not against the raw requested date --
-    # the earliest *trading day* on/after a requested date almost never equals
-    # that date exactly (weekends, holidays), which isn't a real misalignment
-    # and shouldn't be reported as one. Only worth a note when some symbol's
-    # own history genuinely starts later than another's.
-    if common_start > min(starts):
-        typer.secho(
-            f"Note: effective start moved to {common_start:%Y-%m-%d} "
-            "(latest date every symbol/benchmark has data from, for a fair comparison)",
-            fg=typer.colors.YELLOW,
+    """Thin CLI-flavored wrapper around backtest.fetch_universe (shared with
+    the web UI, see backtest/universe.py) -- converts its raised
+    DataSourceError/ValueError into this CLI's own _fail(exit code 1)
+    convention, and wires its on_status callback to this CLI's console."""
+    try:
+        return fetch_universe(
+            symbols, start, end, res, benchmark_symbols, warmup_bars, source,
+            strategy_mode_benchmark_symbols, on_status=_cli_status,
         )
-    for symbol, bars in all_bars.items():
-        trimmed = bars.df.loc[common_start:common_end]
-        if trimmed.empty:
-            _fail(f"{symbol} has no bars in the common range {common_start:%Y-%m-%d} to {common_end:%Y-%m-%d}")
-        all_bars[symbol] = BarSeries(symbol=bars.symbol, resolution=bars.resolution, df=trimmed)
-    universe = {s: all_bars[s] for s in universe}
-    benchmark_bars = {s: all_bars[s] for s in benchmark_bars}
-
-    for bars in universe.values():
-        typer.echo(
-            f"{bars.symbol}: {len(bars)} bars ({bars.start:%Y-%m-%d} to "
-            f"{bars.end:%Y-%m-%d}), last close {bars.raw_closes.iloc[-1]:.2f}"
-        )
-
-    # Fetches extra history before common_start purely so the strategy's own
-    # rolling-window indicators (e.g. an SMA) have a real value from day 1 of
-    # the displayed range, instead of needing `window` days to elapse first
-    # -- see Strategy.warmup_bars. The traded universe always needs this;
-    # a benchmark symbol only needs it too if it's used in a mode="strategy"
-    # BenchmarkSpec (running the real strategy, not just buy-and-hold, which
-    # needs none -- see strategy_mode_benchmark_symbols). A failure here is
-    # non-fatal since warm-up is an enhancement, not a hard requirement, so
-    # it's skipped with a warning rather than failing the whole command.
-    if warmup_bars > 0:
-        warmup_start = common_start - timedelta(days=res.warmup_calendar_days(warmup_bars))
-        symbols_needing_warmup = list(universe) + [
-            s for s in benchmark_bars if s in strategy_mode_benchmark_symbols
-        ]
-        for symbol in symbols_needing_warmup:
-            try:
-                request = DataRequest(symbol=symbol, start=warmup_start, end=common_start, resolution=res)
-                with console.status(f"Fetching warm-up history for {symbol}..."):
-                    warmup_fetch = source.get_bars(request)
-            except (DataSourceError, ValueError) as exc:
-                typer.secho(f"Warning: couldn't fetch warm-up history for {symbol}: {exc}", fg=typer.colors.YELLOW)
-                continue
-            warmup_only = warmup_fetch.df[warmup_fetch.df.index < common_start]
-            if warmup_only.empty:
-                continue
-            target = universe if symbol in universe else benchmark_bars
-            extended_df = pd.concat([warmup_only, target[symbol].df])
-            target[symbol] = BarSeries(symbol=symbol, resolution=target[symbol].resolution, df=extended_df)
-
-    return universe, benchmark_bars, symbol_info, common_start, common_end
+    except (DataSourceError, ValueError) as exc:
+        _fail(str(exc))
 
 
 @app.command()
@@ -1138,6 +1052,58 @@ def optimize(
         open_browser=not no_open,
     )
     typer.secho(f"Report written to {html_path}", fg=typer.colors.GREEN)
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Interface to bind to"),
+    port: int = typer.Option(8000, "--port", help="Port to listen on"),
+    reload: bool = typer.Option(False, "--reload", help="Auto-reload on source changes (development only)"),
+) -> None:
+    """Launch the web UI (FastAPI + HTMX) locally. Run from the repo root
+    (same convention as `pf backtest`/`pf show`'s own relative --out paths)."""
+    # Imported lazily so plain CLI usage (`pf backtest`, `pf show`, ...)
+    # never pays FastAPI/uvicorn's import cost.
+    from praxfolio.web.serve import run
+
+    run(host=host, port=port, reload=reload)
+
+
+@web_app.command("create-user")
+def web_create_user(
+    email: str = typer.Option(..., "--email", help="Login email for the new account"),
+    password: Optional[str] = typer.Option(
+        None, "--password", help="Prompted securely (with confirmation) if omitted"
+    ),
+) -> None:
+    """Create a user account for the web UI. Bootstrap/admin command -- v1
+    has no self-service signup, so this is the only way to create a login."""
+    import getpass
+    from datetime import datetime
+
+    from praxfolio.web.db import SessionLocal
+    from praxfolio.web.migrate import upgrade_to_head
+    from praxfolio.web.models import User
+    from praxfolio.web.security import hash_password
+
+    if password is None:
+        password = getpass.getpass("Password: ")
+        confirm = getpass.getpass("Confirm password: ")
+        if password != confirm:
+            _fail("Passwords do not match")
+    if not password:
+        _fail("Password must not be empty")
+
+    upgrade_to_head()
+    db = SessionLocal()
+    try:
+        if db.query(User).filter(User.email == email).first() is not None:
+            _fail(f"User '{email}' already exists")
+        db.add(User(email=email, password_hash=hash_password(password), created_at=datetime.utcnow()))
+        db.commit()
+    finally:
+        db.close()
+    typer.secho(f"Created user {email}", fg=typer.colors.GREEN)
 
 
 def _symbols_tag(symbols: list[str]) -> str:

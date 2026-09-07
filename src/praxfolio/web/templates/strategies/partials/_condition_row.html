@@ -1,0 +1,32 @@
+<div class="repeat-row nested-row">
+  <div class="field-grid">
+    <label class="field">
+      <span>Condition</span>
+      <select name="{{ field_prefix }}[{{ cond_index }}][condition]">
+        {% for opt in ['above', 'below', 'cross-above', 'cross-below', 'positive-slope', 'negative-slope'] %}
+        <option value="{{ opt }}" {% if cond.get('condition') == opt %}selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>Value</span>
+      <input type="number" step="0.1" name="{{ field_prefix }}[{{ cond_index }}][value]"
+             value="{{ cond.get('value') if cond.get('value') is not none else '' }}">
+    </label>
+    <label class="field">
+      <span>Confirm bars</span>
+      <input type="number" name="{{ field_prefix }}[{{ cond_index }}][confirm_bars]" value="{{ cond.get('confirm_bars', 1) }}">
+    </label>
+    <label class="field">
+      <span>Prior confirm bars</span>
+      <input type="number" name="{{ field_prefix }}[{{ cond_index }}][prior_confirm_bars]" value="{{ cond.get('prior_confirm_bars', 0) }}">
+    </label>
+    <label class="field-checkbox">
+      <input type="checkbox" name="{{ field_prefix }}[{{ cond_index }}][sustained]" {% if cond.get('sustained') %}checked{% endif %}> Sustained
+    </label>
+    <label class="field-checkbox">
+      <input type="checkbox" name="{{ field_prefix }}[{{ cond_index }}][enabled]" {% if cond.get('enabled', True) %}checked{% endif %}> Enabled
+    </label>
+    <button type="button" class="btn btn-ghost btn-small" onclick="removeRow(this)">Remove</button>
+  </div>
+</div>

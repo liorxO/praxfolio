@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{% if strategy %}Edit {{ strategy.name }}{% else %}New strategy{% endif %} – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>{% if strategy %}Edit strategy{% else %}New strategy{% endif %}</h1>
+</div>
+{% if error %}<p class="form-error">{{ error }}</p>{% endif %}
+<form method="post" action="{% if strategy %}/strategies/{{ strategy.id }}{% else %}/strategies{% endif %}" class="strategy-form">
+  <div class="card form-section">
+    <h2>Basics</h2>
+    <div class="field-grid">
+      <label class="field">
+        <span>Name</span>
+        <input type="text" name="name" required value="{{ name }}">
+      </label>
+      <label class="field">
+        <span>Strategy type</span>
+        {% if strategy %}
+        <input type="text" value="{{ type_labels.get(strategy_type, strategy_type) }}" disabled>
+        {% else %}
+        <select name="strategy_type" hx-get="/strategies/builder/fields" hx-trigger="change"
+                hx-target="#strategy-params" hx-include="this">
+          <option value="" {% if not strategy_type %}selected{% endif %}>Choose a type…</option>
+          {% for t in available_types %}
+          <option value="{{ t }}" {% if t == strategy_type %}selected{% endif %}>{{ type_labels.get(t, t) }}</option>
+          {% endfor %}
+        </select>
+        {% endif %}
+      </label>
+    </div>
+    <label class="field">
+      <span>Description (shown on the report)</span>
+      <textarea name="report_description" rows="3">{{ config.get('report', {}).get('description') or '' }}</textarea>
+    </label>
+  </div>
+
+  <div id="strategy-params">
+    {% if unsupported %}
+    <div class="card form-section">
+      <h2>{{ type_labels.get(strategy_type, strategy_type) }} parameters</h2>
+      <p class="field-hint">
+        This strategy uses OR/AND condition grouping that isn't editable in this builder yet, so its
+        parameters are shown read-only below. Stops, re-entry, backtest defaults, and commission below are
+        still fully editable and saving won't touch the grouped conditions. Run it as-is, or edit the
+        underlying config directly and re-import it.
+      </p>
+      <pre class="raw-params">{{ params | tojson(indent=2) }}</pre>
+    </div>
+    {% elif builder_template %}
+    {% include builder_template %}
+    {% endif %}
+  </div>
+
+  {% include "strategies/partials/_engine_params.html" %}
+  {% include "strategies/partials/_backtest_defaults.html" %}
+
+  <button type="submit" class="btn btn-primary">Save strategy</button>
+</form>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Dashboard – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>Dashboard</h1>
+  <p class="page-subtitle">Welcome back, {{ user.email }}.</p>
+</div>
+<div class="card-grid">
+  <a class="card action-card" href="/strategies">
+    <h2>Strategy library</h2>
+    <p>Build and save strategies without hand-writing YAML.</p>
+  </a>
+  <a class="card action-card" href="/runs">
+    <h2>Backtest runs</h2>
+    <p>Browse past backtest results and reports.</p>
+  </a>
+  <a class="card action-card" href="/charts">
+    <h2>Price charts</h2>
+    <p>Look up a symbol's price and indicators.</p>
+  </a>
+</div>
+{% endblock %}

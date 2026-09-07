@@ -1,0 +1,51 @@
+{% set when_list = state.get('when') or [] %}
+{% set select = state.get('select') or {} %}
+<div class="repeat-row card nested-card" id="state-{{ index }}">
+  <div class="repeat-row-header">
+    <strong>State #{{ index + 1 }}</strong>
+    <button type="button" class="btn btn-ghost btn-small" onclick="removeRow(this)">Remove</button>
+  </div>
+  <div class="field-grid">
+    <label class="field">
+      <span>Name</span>
+      <input type="text" name="states[{{ index }}][name]" value="{{ state.get('name', '') }}">
+    </label>
+    <label class="field field-wide">
+      <span>Candidates (comma-separated)</span>
+      <input type="text" name="states[{{ index }}][candidates]" value="{{ (state.get('candidates') or [])|join(', ') }}">
+    </label>
+  </div>
+
+  <h3 class="subsection-title">Selection (used when candidates has more than one symbol)</h3>
+  <div class="field-grid">
+    <label class="field">
+      <span>Direction</span>
+      <select name="states[{{ index }}][select][direction]">
+        <option value="strongest" {% if select.get('direction', 'strongest') == 'strongest' %}selected{% endif %}>Strongest</option>
+        <option value="weakest" {% if select.get('direction') == 'weakest' %}selected{% endif %}>Weakest</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Count</span>
+      <input type="number" name="states[{{ index }}][select][count]" value="{{ select.get('count', 1) }}">
+    </label>
+    <label class="field">
+      <span>Momentum window (bars)</span>
+      <input type="number" name="states[{{ index }}][select][window]" value="{{ select.get('window', 10) }}">
+    </label>
+  </div>
+
+  <h3 class="subsection-title">When (all gates below must match, AND) -- leave empty for an unconditional fallback</h3>
+  <div id="state-{{ index }}-gates" class="repeat-list nested" data-next-index="{{ when_list|length }}">
+    {% for gate in when_list %}
+      {% set kind = 'compare' if 'compare' in gate else ('breadth' if 'symbols' in gate else 'single') %}
+      {% with state_index=index, gate_index=loop.index0, gate=gate, kind=kind %}
+        {% include "strategies/partials/_gate_row.html" %}
+      {% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost btn-small"
+          hx-get="/strategies/builder/tactical-allocation/gate-row"
+          hx-vals='js:{state_index: {{ index }}, gate_index: nextIndex("state-{{ index }}-gates")}'
+          hx-target="#state-{{ index }}-gates" hx-swap="beforeend">+ Add gate</button>
+</div>

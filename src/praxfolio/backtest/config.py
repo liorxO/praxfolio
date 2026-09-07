@@ -52,7 +52,15 @@ def load_config(path: Path) -> BacktestConfig:
     else:
         with path.open("rb") as f:
             data = tomllib.load(f)
+    return config_from_dict(data)
 
+
+def config_from_dict(data: dict) -> BacktestConfig:
+    """The actual dict-shape -> BacktestConfig resolution, split out of
+    load_config() so a caller that already HAS this dict shape (e.g. the web
+    UI, building it from form fields rather than a file) can resolve it the
+    exact same way a hand-written YAML/TOML file would -- one resolver, two
+    entry points, never two parallel implementations that could drift."""
     # Top-level tables, siblings of [commission] -- engine-level concerns
     # like commission, not strategy-specific params, so they don't belong
     # nested inside [strategy.params]. Resolved here (not left as raw

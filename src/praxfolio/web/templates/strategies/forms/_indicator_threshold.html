@@ -1,0 +1,40 @@
+<div class="card form-section">
+  <h2>Indicator Threshold parameters</h2>
+  {% set buy_conditions = params.get('buy_conditions', []) %}
+  {% set sell_conditions = params.get('sell_conditions', []) %}
+
+  <label class="field combine-field">
+    <span>Buy: combine requirements using</span>
+    <select name="buy_combine">
+      <option value="all" {% if params.get('buy_combine', 'all') == 'all' %}selected{% endif %}>ALL (AND)</option>
+      <option value="any" {% if params.get('buy_combine', 'all') == 'any' %}selected{% endif %}>ANY (OR)</option>
+    </select>
+  </label>
+  <div id="buy-requirements" class="repeat-list" data-next-index="{{ buy_conditions|length }}">
+    {% for req in buy_conditions %}
+      {% with side='buy', index=loop.index0 %}{% include "strategies/partials/_indicator_requirement_row.html" %}{% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost btn-small"
+          hx-get="/strategies/builder/indicator-threshold/requirement-row"
+          hx-vals='js:{side: "buy", index: nextIndex("buy-requirements")}'
+          hx-target="#buy-requirements" hx-swap="beforeend">+ Add buy requirement</button>
+
+  <label class="field combine-field" style="margin-top:20px">
+    <span>Sell: combine requirements using</span>
+    <select name="sell_combine">
+      <option value="all" {% if params.get('sell_combine', 'all') == 'all' %}selected{% endif %}>ALL (AND)</option>
+      <option value="any" {% if params.get('sell_combine', 'all') == 'any' %}selected{% endif %}>ANY (OR)</option>
+    </select>
+  </label>
+  <p class="field-hint">Sell conditions are optional -- leave empty to exit only via stop-loss/trailing-stop.</p>
+  <div id="sell-requirements" class="repeat-list" data-next-index="{{ sell_conditions|length }}">
+    {% for req in sell_conditions %}
+      {% with side='sell', index=loop.index0 %}{% include "strategies/partials/_indicator_requirement_row.html" %}{% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost btn-small"
+          hx-get="/strategies/builder/indicator-threshold/requirement-row"
+          hx-vals='js:{side: "sell", index: nextIndex("sell-requirements")}'
+          hx-target="#sell-requirements" hx-swap="beforeend">+ Add sell requirement</button>
+</div>

@@ -12,6 +12,7 @@ venv/
 # Generated output
 /charts/
 /reports/
+/web_data/
 
 # OS / editor
 .DS_Store

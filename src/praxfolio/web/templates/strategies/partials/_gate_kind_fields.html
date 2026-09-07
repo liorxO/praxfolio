@@ -1,0 +1,53 @@
+{% if kind == 'compare' %}
+<div class="field-grid">
+  <label class="field">
+    <span>Basket A (comma-separated)</span>
+    <input type="text" name="states[{{ state_index }}][when][{{ gate_index }}][compare_a]" value="{{ (gate.get('compare', {}).get('a') or [])|join(', ') }}">
+  </label>
+  <label class="field">
+    <span>Basket B (comma-separated)</span>
+    <input type="text" name="states[{{ state_index }}][when][{{ gate_index }}][compare_b]" value="{{ (gate.get('compare', {}).get('b') or [])|join(', ') }}">
+  </label>
+  <label class="field">
+    <span>Window (bars)</span>
+    <input type="number" name="states[{{ state_index }}][when][{{ gate_index }}][compare_window]" value="{{ gate.get('compare', {}).get('window', 10) }}">
+  </label>
+</div>
+{% else %}
+<div class="field-grid">
+  {% if kind == 'breadth' %}
+  <label class="field">
+    <span>Symbols (comma-separated)</span>
+    <input type="text" name="states[{{ state_index }}][when][{{ gate_index }}][symbols]" value="{{ (gate.get('symbols') or [])|join(', ') }}">
+  </label>
+  {% else %}
+  <label class="field">
+    <span>Symbol</span>
+    <input type="text" name="states[{{ state_index }}][when][{{ gate_index }}][symbol]" value="{{ gate.get('symbol', '') or '' }}">
+  </label>
+  {% endif %}
+  <label class="field">
+    <span>Indicator</span>
+    <select name="states[{{ state_index }}][when][{{ gate_index }}][indicator]">
+      <option value="rsi" {% if gate.get('indicator', 'rsi') == 'rsi' %}selected{% endif %}>RSI</option>
+      <option value="sma" {% if gate.get('indicator') == 'sma' %}selected{% endif %}>SMA (% distance from price)</option>
+    </select>
+  </label>
+  <label class="field">
+    <span>Period</span>
+    <input type="number" name="states[{{ state_index }}][when][{{ gate_index }}][indicator_period]" value="{{ gate.get('indicator_period', 14) }}">
+  </label>
+</div>
+{% set conditions = gate.get('require') or [] %}
+<div id="state-{{ state_index }}-gate-{{ gate_index }}-conditions" class="repeat-list nested" data-next-index="{{ conditions|length }}">
+  {% for cond in conditions %}
+    {% with field_prefix='states[' ~ state_index ~ '][when][' ~ gate_index ~ '][require]', cond_index=loop.index0, cond=cond %}
+      {% include "strategies/partials/_condition_row.html" %}
+    {% endwith %}
+  {% endfor %}
+</div>
+<button type="button" class="btn btn-ghost btn-small"
+        hx-get="/strategies/builder/condition-row"
+        hx-vals='js:{field_prefix: "states[{{ state_index }}][when][{{ gate_index }}][require]", cond_index: nextIndex("state-{{ state_index }}-gate-{{ gate_index }}-conditions")}'
+        hx-target="#state-{{ state_index }}-gate-{{ gate_index }}-conditions" hx-swap="beforeend">+ Add condition</button>
+{% endif %}

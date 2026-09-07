@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Runs – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1>Backtest runs</h1>
+</div>
+{% if runs %}
+<table>
+  <thead>
+    <tr><th>Strategy</th><th>Status</th><th>Return</th><th>CAGR</th><th>Sharpe</th><th>Max DD</th><th>Trades</th><th>Started</th></tr>
+  </thead>
+  <tbody>
+    {% for run in runs %}
+    <tr>
+      <td>
+        {% if run.status == 'success' %}
+        <a href="/runs/{{ run.id }}">{{ run.strategy_name_snapshot }}</a>
+        {% else %}
+        {{ run.strategy_name_snapshot }}
+        {% endif %}
+      </td>
+      <td>
+        {% if run.status == 'success' %}
+        <span class="badge badge-success">success</span>
+        {% else %}
+        <span class="badge badge-error">failed</span>
+        {% endif %}
+      </td>
+      <td>{{ "%.2f%%"|format(run.total_return * 100) if run.total_return is not none else "—" }}</td>
+      <td>{{ "%.2f%%"|format(run.cagr * 100) if run.cagr is not none else "—" }}</td>
+      <td>{{ "%.2f"|format(run.sharpe) if run.sharpe is not none else "—" }}</td>
+      <td>{{ "%.2f%%"|format(run.max_drawdown * 100) if run.max_drawdown is not none else "—" }}</td>
+      <td>{{ run.num_trades if run.num_trades is not none else "—" }}</td>
+      <td>{{ run.started_at.strftime('%Y-%m-%d %H:%M') }}</td>
+    </tr>
+    {% if run.status != 'success' and run.error_message %}
+    <tr><td colspan="8" class="run-error-row">{{ run.error_message }}</td></tr>
+    {% endif %}
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state card"><p>No backtest runs yet.</p></div>
+{% endif %}
+{% endblock %}

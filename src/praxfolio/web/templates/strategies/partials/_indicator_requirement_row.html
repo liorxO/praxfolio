@@ -1,0 +1,35 @@
+{% set conditions = req.get('require') or [] %}
+<div class="repeat-row card nested-card" id="{{ side }}-req-{{ index }}">
+  <div class="repeat-row-header">
+    <strong>Requirement #{{ index + 1 }}</strong>
+    <button type="button" class="btn btn-ghost btn-small" onclick="removeRow(this)">Remove</button>
+  </div>
+  <div class="field-grid">
+    <label class="field">
+      <span>Indicator</span>
+      <select name="{{ side }}_conditions[{{ index }}][indicator]">
+        <option value="rsi" {% if req.get('indicator', 'rsi') == 'rsi' %}selected{% endif %}>RSI</option>
+        <option value="sma" {% if req.get('indicator') == 'sma' %}selected{% endif %}>SMA (% distance from price)</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Period</span>
+      <input type="number" name="{{ side }}_conditions[{{ index }}][indicator_period]" value="{{ req.get('indicator_period', 14) }}">
+    </label>
+    <label class="field-checkbox">
+      <input type="checkbox" name="{{ side }}_conditions[{{ index }}][enabled]" {% if req.get('enabled', True) %}checked{% endif %}> Enabled
+    </label>
+    <label class="field-checkbox">
+      <input type="checkbox" name="{{ side }}_conditions[{{ index }}][show_on_chart]" {% if req.get('show_on_chart', True) %}checked{% endif %}> Show on chart
+    </label>
+  </div>
+  <div id="{{ side }}-req-{{ index }}-conditions" class="repeat-list nested" data-next-index="{{ conditions|length }}">
+    {% for cond in conditions %}
+      {% with field_prefix=side ~ '_conditions[' ~ index ~ '][require]', cond_index=loop.index0, cond=cond %}{% include "strategies/partials/_condition_row.html" %}{% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost btn-small"
+          hx-get="/strategies/builder/condition-row"
+          hx-vals='js:{field_prefix: "{{ side }}_conditions[{{ index }}][require]", cond_index: nextIndex("{{ side }}-req-{{ index }}-conditions")}'
+          hx-target="#{{ side }}-req-{{ index }}-conditions" hx-swap="beforeend">+ Add condition</button>
+</div>

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Charts – praxfolio{% endblock %}
+{% block content %}
+<div class="page-header-row">
+  <div>
+    <h1>Price charts</h1>
+    <p class="page-subtitle">Previously generated price/indicator charts.</p>
+  </div>
+  <a class="btn btn-primary" href="/charts/new">+ New chart</a>
+</div>
+{% if charts %}
+<table>
+  <thead><tr><th>Symbols</th><th>Resolution</th><th>Created</th></tr></thead>
+  <tbody>
+    {% for chart in charts %}
+    <tr>
+      <td><a href="/charts/{{ chart.id }}">{{ chart.symbols }}</a></td>
+      <td>{{ chart.params_json.get('resolution', '1d') }}</td>
+      <td>{{ chart.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state card">
+  <p>No charts yet.</p>
+  <a class="btn btn-primary" href="/charts/new">Show your first chart</a>
+</div>
+{% endif %}
+{% endblock %}
