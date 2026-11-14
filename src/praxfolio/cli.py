@@ -1069,6 +1069,44 @@ def serve(
     run(host=host, port=port, reload=reload)
 
 
+@app.command("update-margin-debt")
+def update_margin_debt() -> None:
+    """Re-downloads FINRA's margin-statistics.xlsx and overwrites the
+    checked-in reference/finra_margin_debt.csv (see praxfolio.data.macro,
+    used by TacticalAllocationStrategy's `{macro: finra_margin_debt_yoy,
+    ...}` gate). FINRA publishes a new month partway through the following
+    one -- run this occasionally to pick it up; the strategy itself only
+    ever reads the checked-in CSV, never fetches this live on a backtest
+    run."""
+    from io import BytesIO
+
+    import requests
+    from openpyxl import load_workbook
+
+    from praxfolio.data.macro import write_margin_debt_csv
+
+    url = "https://www.finra.org/sites/default/files/2021-03/margin-statistics.xlsx"
+    console.print(f"Downloading {url} ...")
+    try:
+        resp = requests.get(url, timeout=30)
+        resp.raise_for_status()
+    except Exception as exc:
+        _fail(f"Couldn't download FINRA margin statistics: {exc}")
+
+    wb = load_workbook(BytesIO(resp.content), read_only=True, data_only=True)
+    rows = list(wb.active.iter_rows(min_row=2, values_only=True))  # row 1 is the header
+    parsed = [(str(year_month), int(margin_debt)) for year_month, margin_debt, *_ in rows if year_month and margin_debt is not None]
+    if not parsed:
+        _fail("Downloaded FINRA workbook has no data rows")
+
+    write_margin_debt_csv(parsed)
+    parsed.sort(key=lambda r: r[0])
+    typer.secho(
+        f"Wrote {len(parsed)} months ({parsed[0][0]} .. {parsed[-1][0]}) to reference/finra_margin_debt.csv",
+        fg=typer.colors.GREEN,
+    )
+
+
 @web_app.command("create-user")
 def web_create_user(
     email: str = typer.Option(..., "--email", help="Login email for the new account"),

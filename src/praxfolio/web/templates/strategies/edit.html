@@ -1,59 +1,25 @@
 {% extends "base.html" %}
-{% block title %}{% if strategy %}Edit {{ strategy.name }}{% else %}New strategy{% endif %} – praxfolio{% endblock %}
+{% block title %}{% if strategy %}{{ strategy.name }}{% else %}New strategy{% endif %} – praxfolio{% endblock %}
 {% block content %}
-<div class="page-header">
-  <h1>{% if strategy %}Edit strategy{% else %}New strategy{% endif %}</h1>
+<div class="breadcrumb"><a href="/strategies">Strategies</a><i data-icon="chevron-right"></i><span>{% if strategy %}Edit strategy{% else %}New strategy{% endif %}</span></div>
+<form method="post" action="{% if strategy %}/strategies/{{ strategy.id }}{% else %}/strategies{% endif %}" class="strategy-form editor-form" data-editor>
+<div class="page-header-row"><div><h1>{{ name if strategy else 'New strategy' }}</h1><div class="subtitle-row"><span class="badge badge-neutral">{{ type_labels.get(strategy_type, 'Strategy builder') }}</span><span class="page-subtitle">Define your signal. Control your exposure.</span></div></div><div class="action-group">{% if strategy %}<a href="/strategies/{{ strategy.id }}/run" class="btn btn-ghost"><i data-icon="play"></i>Run backtest</a>{% endif %}<button type="submit" class="btn btn-primary"><i data-icon="check"></i>Save strategy</button></div></div>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+<div class="editor-tabs" role="tablist" aria-label="Strategy settings">
+<button type="button" id="tab-assets" role="tab" aria-selected="true" aria-controls="panel-assets"><i data-icon="sliders"></i>Asset &amp; rules</button>
+<button type="button" id="tab-risk" role="tab" aria-selected="false" aria-controls="panel-risk"><i data-icon="shield"></i>Risk controls</button>
+<button type="button" id="tab-backtest" role="tab" aria-selected="false" aria-controls="panel-backtest"><i data-icon="flask"></i>Backtest</button></div>
+<div class="editor-layout"><div class="editor-panels">
+<section id="panel-assets" role="tabpanel" aria-labelledby="tab-assets">
+<div class="card form-section"><div class="section-eyebrow">01 / Strategy</div><h2>Strategy details</h2><div class="field-grid"><label class="field field-name"><span>Name</span><input type="text" name="name" required value="{{ name }}" placeholder="e.g. QQQ trend following"></label><label class="field field-type"><span>Strategy type</span>{% if strategy %}<input type="text" value="{{ type_labels.get(strategy_type, strategy_type) }}" disabled>{% else %}<select name="strategy_type" required hx-get="/strategies/builder/fields" hx-trigger="change" hx-target="#strategy-params" hx-include="this"><option value="">Choose a type…</option>{% for t in available_types %}<option value="{{ t }}" {% if t == strategy_type %}selected{% endif %}>{{ type_labels.get(t,t) }}</option>{% endfor %}</select>{% endif %}</label></div>
+<label class="field field-symbols"><span>Assets</span><input type="text" name="symbols" value="{{ config.get('backtest', {}).get('symbols', [])|join(', ') }}" placeholder="QQQ" data-symbol-picker><small class="field-hint">Use tickers separated by commas for multiple assets.</small></label>
+<details class="disclosure"><summary>Report description</summary><label class="field"><span>Description</span><textarea name="report_description" rows="3">{{ config.get('report', {}).get('description') or '' }}</textarea></label></details></div>
+<div id="strategy-params">{% if unsupported %}<div class="card form-section"><h2>Grouped conditions</h2><p class="field-hint">This strategy's grouped conditions are read-only. Risk controls and backtest settings remain editable; saving preserves the grouped conditions.</p><pre class="raw-params">{{ params | tojson(indent=2) }}</pre></div>{% elif builder_template %}{% include builder_template %}{% else %}<div class="card empty-state"><i data-icon="sliders"></i><h2>Choose your strategy type</h2><p>The relevant rules will appear here.</p></div>{% endif %}</div>
+</section>
+<section id="panel-risk" role="tabpanel" aria-labelledby="tab-risk">{% include "strategies/partials/_engine_params.html" %}</section>
+<section id="panel-backtest" role="tabpanel" aria-labelledby="tab-backtest">{% with show_symbols=false %}{% include "strategies/partials/_backtest_defaults.html" %}{% endwith %}</section>
 </div>
-{% if error %}<p class="form-error">{{ error }}</p>{% endif %}
-<form method="post" action="{% if strategy %}/strategies/{{ strategy.id }}{% else %}/strategies{% endif %}" class="strategy-form">
-  <div class="card form-section">
-    <h2>Basics</h2>
-    <div class="field-grid">
-      <label class="field">
-        <span>Name</span>
-        <input type="text" name="name" required value="{{ name }}">
-      </label>
-      <label class="field">
-        <span>Strategy type</span>
-        {% if strategy %}
-        <input type="text" value="{{ type_labels.get(strategy_type, strategy_type) }}" disabled>
-        {% else %}
-        <select name="strategy_type" hx-get="/strategies/builder/fields" hx-trigger="change"
-                hx-target="#strategy-params" hx-include="this">
-          <option value="" {% if not strategy_type %}selected{% endif %}>Choose a type…</option>
-          {% for t in available_types %}
-          <option value="{{ t }}" {% if t == strategy_type %}selected{% endif %}>{{ type_labels.get(t, t) }}</option>
-          {% endfor %}
-        </select>
-        {% endif %}
-      </label>
-    </div>
-    <label class="field">
-      <span>Description (shown on the report)</span>
-      <textarea name="report_description" rows="3">{{ config.get('report', {}).get('description') or '' }}</textarea>
-    </label>
-  </div>
-
-  <div id="strategy-params">
-    {% if unsupported %}
-    <div class="card form-section">
-      <h2>{{ type_labels.get(strategy_type, strategy_type) }} parameters</h2>
-      <p class="field-hint">
-        This strategy uses OR/AND condition grouping that isn't editable in this builder yet, so its
-        parameters are shown read-only below. Stops, re-entry, backtest defaults, and commission below are
-        still fully editable and saving won't touch the grouped conditions. Run it as-is, or edit the
-        underlying config directly and re-import it.
-      </p>
-      <pre class="raw-params">{{ params | tojson(indent=2) }}</pre>
-    </div>
-    {% elif builder_template %}
-    {% include builder_template %}
-    {% endif %}
-  </div>
-
-  {% include "strategies/partials/_engine_params.html" %}
-  {% include "strategies/partials/_backtest_defaults.html" %}
-
-  <button type="submit" class="btn btn-primary">Save strategy</button>
+<aside class="strategy-aside" aria-label="Strategy summary"><div class="strategy-summary"><div class="section-eyebrow">Strategy logic</div><h2 data-summary-title>{{ type_labels.get(strategy_type, 'Your strategy') }}</h2><div class="summary-flow"><div><strong>Assets</strong><span data-summary-symbols>{{ config.get('backtest', {}).get('symbols', [])|join(', ') or 'Select an asset' }}</span></div><div data-sma-summary {% if strategy_type != 'sma-threshold' %}hidden{% endif %}><strong data-summary-sma>SMA signal</strong><span data-summary-entry></span><span data-summary-exit></span></div><div><strong>Execution</strong><span data-summary-timing></span></div></div></div><div class="summary-facts"><div class="section-eyebrow">At a glance</div><div><span>Starting capital</span><strong data-summary-capital></strong></div><div><span>Cash yield</span><strong data-summary-yield></strong></div><div><span>Stop loss</span><strong data-summary-stop></strong></div></div></aside>
+</div><div class="form-footer"><span data-save-status aria-live="polite">{% if strategy %}Saved strategy · Changes require saving{% else %}New strategy · Not saved{% endif %}</span><a href="/strategies">Back to strategies</a></div>
 </form>
 {% endblock %}

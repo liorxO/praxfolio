@@ -38,7 +38,7 @@
   <h3 class="subsection-title">When (all gates below must match, AND) -- leave empty for an unconditional fallback</h3>
   <div id="state-{{ index }}-gates" class="repeat-list nested" data-next-index="{{ when_list|length }}">
     {% for gate in when_list %}
-      {% set kind = 'compare' if 'compare' in gate else ('breadth' if 'symbols' in gate else 'single') %}
+      {% set kind = 'compare' if 'compare' in gate else ('macro' if 'macro' in gate else ('breadth' if 'symbols' in gate else 'single')) %}
       {% with state_index=index, gate_index=loop.index0, gate=gate, kind=kind %}
         {% include "strategies/partials/_gate_row.html" %}
       {% endwith %}

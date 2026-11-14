@@ -1,0 +1,108 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar. THREE risk
+      # states, ordered most-to-least severe, with TQQQ as the unconditional
+      # FALLBACK (last, no `when`) rather than gated on its own "trend is
+      # fine" condition -- required for the grace period below to actually
+      # work: this engine has no "carry forward the last pick" memory, it
+      # re-evaluates every state fresh each bar, and a bar where NOTHING
+      # matches goes flat/cash. If TQQQ needed its own explicit "SMA above"
+      # gate, the days where the trend has broken but the grace period
+      # hasn't yet confirmed the exit would match NEITHER state and go
+      # flat -- exactly the whipsaw-avoidance the grace period is supposed
+      # to prevent, not cause. With TQQQ as the fallback, those same days
+      # simply fall through to it, so grace correctly means "stay in TQQQ a
+      # while longer," not "go flat while we think about it."
+      #
+      # SYMBOL NOTE: the moving average below is computed on QQQ (the
+      # underlying index), not TQQQ's own price -- the book's own text
+      # doesn't unambiguously state which one it means (its wording is
+      # chart-caption shorthand -- "exit when the blue line crosses below
+      # the red line" -- that doesn't survive translation/extraction). QQQ
+      # is the more standard convention for this kind of system (TQQQ only
+      # exists since 2010, so its own long-run average is short-history and
+      # distorted by volatility decay) -- swap `symbol: QQQ` -> `symbol:
+      # TQQQ` below (both places) if the book's own chart shows otherwise.
+      - name: risk-off-trend-strict
+        # The FIRST break below the 200-day average, on the way INTO a
+        # decline -- before QQQ has ever fallen >40% from its peak during
+        # this episode, so there's no basis yet for "sellers are probably
+        # exhausted." Immediate exit, no grace (confirm_bars defaults to 1).
+        when:
+          - symbol: QQQ
+            indicator: sma
+            indicator_period: 200
+            require:
+              - condition: below
+                value: 0
+          - symbol: QQQ
+            indicator: drawdown
+            require:
+              - condition: above
+                value: -40
+        candidates: [CASH]
+
+      - name: risk-off-trend-grace
+        # Re-triggers of the SAME exit, but only once QQQ is ALREADY more
+        # than 40% below its peak (Chapter 6's "grace period" regime) --
+        # tolerates `confirm_bars` consecutive days below the average
+        # before re-confirming the exit, instead of the very first dip,
+        # so a brief bounce-and-fade during the choppy, exhausted-selling
+        # bottoming process doesn't get whipsawed. PLACEHOLDER: 2 trading
+        # days -- replace once you have the book's real number.
+        when:
+          - symbol: QQQ
+            indicator: sma
+            indicator_period: 200
+            require:
+              - condition: below
+                value: 0
+                confirm_bars: 2
+                sustained: true
+          - symbol: QQQ
+            indicator: drawdown
+            require:
+              - condition: below
+                value: -40
+        candidates: [CASH]
+
+      - name: deleveraged-margin-debt
+        when:
+          macro: finra_margin_debt_yoy
+          require:
+            - condition: above
+              value: 50
+        candidates: [QQQ]
+
+      - name: leveraged  # fallback -- TQQQ whenever neither risk-off state above matched
+        candidates: [TQQQ]
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [QQQ, TQQQ]
+  start: 2013-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - QQQ:buy-and-hold
+    - SPY:buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    Holds TQQQ by default. Exits to CASH (earning cash_yield_percent, no
+    ETF surrogate) immediately the first time QQQ closes below its own
+    200-day SMA. Once QQQ has fallen more than 40% from its peak,
+    subsequent exits get a "grace period" (Chapter 6) -- 2 consecutive days
+    below the average required before re-triggering, instead of the very
+    first dip, to avoid whipsawing during the choppy, exhausted-selling
+    bottoming process. Also drops to plain QQQ (still invested, just
+    unleveraged) whenever FINRA margin debt is up >50% YoY, independent of
+    the trend gate. Returns to TQQQ immediately once no risk-off condition
+    holds.

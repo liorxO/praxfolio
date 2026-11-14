@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from praxfolio.data.macro import MACRO_LABELS, macro_series_aligned
 from praxfolio.indicators import rsi as compute_rsi
 from praxfolio.indicators import sma as compute_sma
 from praxfolio.models import BarSeries
@@ -17,6 +18,19 @@ if TYPE_CHECKING:
     from praxfolio.backtest.reentry_policy import ReentryPolicy
     from praxfolio.backtest.trailing_stop import TrailingStop
 
+CASH = "CASH"
+# A reserved candidates value, not a real ticker -- {"candidates": [CASH]}
+# means "hold nothing here, earn the engine's own cash_yield_percent"
+# (BacktestEngine's account-wide idle-cash assumption), same as what
+# already happens on any bar where no state matches at all. The two are
+# semantically identical (both resolve to the empty-frozenset `selection`,
+# see _pick_candidates) -- CASH just makes it an explicit, readable choice
+# instead of an implicit fallthrough gap, for states that need to name a
+# "go flat" outcome directly rather than relying on nothing else matching
+# (e.g. a risk-off state ordered ABOVE an unconditional TQQQ fallback --
+# see tactical_allocation_margin_debt_dma200.yaml's own grace-period
+# states). Deliberately not a real symbol -- there's no BarSeries to fetch
+# for it, so it must never appear in a backtest's own `symbols` list.
 _SELECT_METHODS = {"momentum"}
 _SELECT_DIRECTIONS = {"strongest", "weakest"}
 _BREADTH_INDICATORS = {"rsi", "sma"}
@@ -176,7 +190,51 @@ class _CompareGate:
         )
 
 
-_Gate = IndicatorRequirement | _BreadthGate | _CompareGate
+@dataclass
+class _MacroGate:
+    """A `when` clause gated on an external, non-price MACRO series (e.g.
+    FINRA aggregate margin debt) rather than anything derived from a
+    symbol's own bars -- unlike IndicatorRequirement/_BreadthGate/
+    _CompareGate, which all read from the traded universe's own BarSeries,
+    this reads from praxfolio.data.macro's own registry (see
+    macro_series_aligned). Reuses the same Condition vocabulary (above/
+    below/cross-*/slope) against the named series, exactly like
+    _BreadthGate does against its own aggregated line."""
+
+    series: str
+    conditions: list[Condition]
+
+    def __post_init__(self) -> None:
+        if self.series not in MACRO_LABELS:
+            raise ValueError(f"Unknown macro series '{self.series}'. Valid: {', '.join(sorted(MACRO_LABELS))}")
+        if not self.conditions:
+            raise ValueError("a macro 'when' clause needs at least one require entry")
+
+    @property
+    def confirm_bars_needed(self) -> int:
+        return max((c.confirm_bars + c.prior_confirm_bars for c in self.conditions if c.enabled), default=0)
+
+    def trigger(self, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
+        line = macro_series_aligned(self.series, calendar)
+        result = None
+        for c in self.conditions:
+            if not c.enabled:
+                continue
+            t = c.trigger(line, line)
+            result = t if result is None else (result & t)
+        return result if result is not None else pd.Series(False, index=calendar)
+
+    def condition_parts(self) -> _Parts:
+        condition_text = " AND ".join(c.describe_config("%") for c in self.conditions if c.enabled)
+        return [(MACRO_LABELS[self.series], "indicator"), (f": {condition_text}", "text")]
+
+    def describe(self, universe: dict[str, BarSeries], calendar: pd.Index, t: pd.Timestamp) -> str:
+        line = macro_series_aligned(self.series, calendar)
+        condition_text = " AND ".join(c.describe(line, line, t, "%") for c in self.conditions if c.enabled)
+        return f"{MACRO_LABELS[self.series]}: {condition_text}"
+
+
+_Gate = IndicatorRequirement | _BreadthGate | _CompareGate | _MacroGate
 # One state's `when` used to be exactly one of these (or none, the
 # unconditional fallback) -- now a LIST of them, ANDed together, so a state
 # can require e.g. "SPY confirmed bull regime AND TQQQ RSI oversold" at
@@ -215,6 +273,9 @@ def _parse_gate(state_name: str, raw: dict) -> _Gate:
     raw = dict(raw)
     if "compare" in raw:
         return _CompareGate(**raw["compare"])
+    if "macro" in raw:
+        require = raw.pop("require", [])
+        return _MacroGate(series=raw["macro"], conditions=[Condition(**c) for c in require])
     if "symbols" in raw:
         require = raw.pop("require", [])
         return _BreadthGate(
@@ -335,7 +396,7 @@ class TacticalAllocationStrategy(Strategy):
     `when` is a single gate, or a LIST of gates ANDed together (e.g. "SPY
     confirmed bull regime AND TQQQ RSI oversold" -- gating a leveraged-bull
     dip-buy on the broader regime too, not just the dip alone). Each gate is
-    exactly ONE of three shapes (still no OR across gates -- add that
+    exactly ONE of four shapes (still no OR across gates -- add that
     generalization if/when a real config needs it):
       - {symbol, indicator, indicator_period, require: [...]} -- single-
         symbol threshold/crossing/slope, same IndicatorRequirement
@@ -345,6 +406,12 @@ class TacticalAllocationStrategy(Strategy):
         basket's own average indicator line instead of one symbol's.
       - {compare: {a: [...], b: [...], window}} -- _CompareGate: basket A's
         trailing momentum vs basket B's, no absolute threshold at all.
+      - {macro: <name>, require: [...]} -- _MacroGate: the SAME require
+        vocabulary, evaluated against a named external macro series (see
+        praxfolio.data.macro.MACRO_SERIES) instead of anything derived from
+        the traded universe's own bars -- e.g. {macro: finra_margin_debt_yoy,
+        require: [{condition: above, value: 50}]} for "FINRA aggregate
+        margin debt up >50% year-over-year."
 
     `candidates` is a list, not one hardcoded ticker: `select` ranks them
     by trailing `select_window`-bar momentum and holds the top
@@ -353,6 +420,15 @@ class TacticalAllocationStrategy(Strategy):
     position_size_fraction for how that's budgeted). direction: weakest is
     a deliberate mean-reversion/laggard pick, not a bug -- e.g. "buy the 2
     biggest laggards of this basket, expecting them to catch up."
+
+    `candidates: [CASH]` (see the CASH constant above) is the one exception:
+    a reserved keyword, not a real ticker, meaning "hold nothing, just earn
+    the engine's own cash_yield_percent" -- for a state that needs to name
+    an explicit go-flat outcome (rather than an ETF surrogate like a
+    T-bill fund, which still carries its own price risk) without relying on
+    "no state matched this bar," which some designs can't use directly
+    (e.g. when a later, less-restrictive state needs to be the unconditional
+    fallback instead -- see tactical_allocation_margin_debt_dma200.yaml).
     """
 
     states: list[dict] = field(default_factory=list)
@@ -377,6 +453,8 @@ class TacticalAllocationStrategy(Strategy):
             candidates = raw.pop("candidates", None)
             if not candidates:
                 raise ValueError(f"state '{name}' needs at least one candidate symbol")
+            if CASH in candidates and list(candidates) != [CASH]:
+                raise ValueError(f"state '{name}': {CASH} can't be mixed with real symbols -- use it alone")
             when = raw.pop("when", None)
             select = raw.pop("select", {})
             if raw:
@@ -434,6 +512,8 @@ class TacticalAllocationStrategy(Strategy):
                     periods.append(gate.indicator_period + gate.confirm_bars_needed)
                 elif isinstance(gate, _CompareGate):
                     periods.append(gate.window)
+                elif isinstance(gate, _MacroGate):
+                    periods.append(gate.confirm_bars_needed)
             if state.select_count > 1 or len(state.candidates) > 1:
                 periods.append(state.select_window)
         return max(periods) if periods else 0
@@ -464,6 +544,11 @@ class TacticalAllocationStrategy(Strategy):
         self._universe = universe
 
     def _pick_candidates(self, state: _AllocationState, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
+        if state.candidates == [CASH]:
+            # No returns to rank, no BarSeries to read (CASH isn't a real
+            # traded symbol) -- every bar this state wins just gets the
+            # same empty selection a genuinely-unmatched bar would get.
+            return pd.Series([frozenset()] * len(calendar), index=calendar, dtype=object)
         # method is always "momentum" today (the only entry in
         # _SELECT_METHODS, enforced in __post_init__): trailing
         # select_window-bar return per candidate, top/bottom select_count
@@ -529,7 +614,61 @@ class TacticalAllocationStrategy(Strategy):
                 else f"Tactical allocation sells {symbol} for {', '.join(sorted(next_pick))}"
             )
 
-        return Signals(buy_trigger, sell_trigger, buy_reason, sell_reason)
+        indicators, secondary_indicators = self._chart_gates(bars)
+        return Signals(
+            buy_trigger, sell_trigger, buy_reason, sell_reason,
+            indicators=indicators, secondary_indicators=secondary_indicators,
+        )
+
+    def _chart_gates(self, bars: BarSeries) -> tuple[dict[str, pd.Series], dict[str, pd.Series]]:
+        """Indicator lines worth drawing on `bars`' own symbol's chart --
+        every IndicatorRequirement gate pinned to THIS symbol (via its own
+        `symbol` field -- see conditions.py's IndicatorRequirement.symbol
+        docstring) plus every _MacroGate (global context, not tied to any
+        one symbol, so drawn on every symbol's own chart rather than just
+        one). _BreadthGate/_CompareGate are basket-level, with no single
+        symbol's panel they naturally belong to -- not drawn (yet). A gate
+        reused across more than one state (e.g. the same QQQ SMA(200) gating
+        both an entry and an exit) collapses to one line via
+        display_name-keyed dicts, same convention IndicatorThresholdStrategy
+        already uses for its own buy/sell requirement overlap."""
+        indicators: dict[str, pd.Series] = {}
+        secondary_indicators: dict[str, pd.Series] = {}
+        for state in self._states:
+            for gate in state.gates:
+                if isinstance(gate, IndicatorRequirement):
+                    if gate.symbol != bars.symbol or not gate.show_on_chart:
+                        continue
+                    target = secondary_indicators if gate.is_secondary else indicators
+                    target.setdefault(gate.display_name, gate.chart_series(bars))
+                elif isinstance(gate, _MacroGate):
+                    secondary_indicators.setdefault(
+                        MACRO_LABELS[gate.series], macro_series_aligned(gate.series, bars.df.index)
+                    )
+        return indicators, secondary_indicators
+
+    def secondary_indicator_reference_lines(self, symbol: str) -> dict[str, list[tuple[float, str]]]:
+        # Same convention as IndicatorThresholdStrategy's own override --
+        # every reference line comes straight from a configured condition's
+        # own threshold value, so it always matches whatever `states` says
+        # even after editing the config. Only IndicatorRequirement gates
+        # pinned to `symbol` have fixed threshold levels worth drawing here
+        # (_MacroGate's own levels are only meaningful against ITS series'
+        # own scale, e.g. margin-debt-YoY percent, not a price-scale
+        # symbol's chart -- see _chart_gates for where that line itself
+        # still gets drawn, just without matching reference lines here).
+        lines: dict[str, list[tuple[float, str]]] = {}
+        for state in self._states:
+            for gate in state.gates:
+                if not (isinstance(gate, IndicatorRequirement) and gate.symbol == symbol and gate.show_on_chart):
+                    continue
+                if not gate.is_secondary:
+                    continue
+                entries = lines.setdefault(gate.display_name, [])
+                for pair in gate.reference_lines():
+                    if pair not in entries:
+                        entries.append(pair)
+        return lines
 
     def position_size_fraction(self, n: int) -> float:
         # Fixed fraction, same reasoning as ComposerHolyGrailStrategy's own

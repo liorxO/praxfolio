@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ run.strategy_name_snapshot }} – Backtest – praxfolio{% endblock %}
+{% block body_class %}report-page{% endblock %}
+{% block content %}
+<div class="report-toolbar"><a href="/runs" class="report-back"><i data-icon="chevron-right"></i>Back to backtests</a><span class="report-name">{{ run.strategy_name_snapshot }}</span></div>
+<iframe class="report-frame" src="/runs/{{ run.id }}/document" title="Backtest report: {{ run.strategy_name_snapshot }}"></iframe>
+{% endblock %}

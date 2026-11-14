@@ -15,6 +15,14 @@
 </div>
 {% else %}
 <div class="field-grid">
+  {% if kind == 'macro' %}
+  <label class="field">
+    <span>Macro series</span>
+    <select name="states[{{ state_index }}][when][{{ gate_index }}][macro]">
+      <option value="finra_margin_debt_yoy" {% if gate.get('macro', 'finra_margin_debt_yoy') == 'finra_margin_debt_yoy' %}selected{% endif %}>FINRA margin debt (YoY %)</option>
+    </select>
+  </label>
+  {% else %}
   {% if kind == 'breadth' %}
   <label class="field">
     <span>Symbols (comma-separated)</span>
@@ -31,12 +39,14 @@
     <select name="states[{{ state_index }}][when][{{ gate_index }}][indicator]">
       <option value="rsi" {% if gate.get('indicator', 'rsi') == 'rsi' %}selected{% endif %}>RSI</option>
       <option value="sma" {% if gate.get('indicator') == 'sma' %}selected{% endif %}>SMA (% distance from price)</option>
+      <option value="drawdown" {% if gate.get('indicator') == 'drawdown' %}selected{% endif %}>Drawdown (% below all-time high)</option>
     </select>
   </label>
   <label class="field">
     <span>Period</span>
     <input type="number" name="states[{{ state_index }}][when][{{ gate_index }}][indicator_period]" value="{{ gate.get('indicator_period', 14) }}">
   </label>
+  {% endif %}
 </div>
 {% set conditions = gate.get('require') or [] %}
 <div id="state-{{ state_index }}-gate-{{ gate_index }}-conditions" class="repeat-list nested" data-next-index="{{ conditions|length }}">

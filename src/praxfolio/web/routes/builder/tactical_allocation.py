@@ -31,6 +31,11 @@ def _coerce_gate(raw: dict) -> dict:
             }
         }
     require = [coerce_condition(c) for c in (raw.get("require") or [])]
+    if kind == "macro":
+        return {
+            "macro": raw.get("macro") or "finra_margin_debt_yoy",
+            "require": require,
+        }
     if kind == "breadth":
         return {
             "symbols": _split_symbols(raw.get("symbols")),

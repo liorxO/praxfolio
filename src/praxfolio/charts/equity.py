@@ -42,16 +42,16 @@ _LOGO_DATA_URI = "data:image/png;base64," + base64.b64encode(
     (Path(__file__).parent / "assets" / "logo.png").read_bytes()
 ).decode("ascii")
 
-# ---- Design tokens (dataviz skill reference palette + Apple system font stack) ----
-FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif"
+# ---- Graphite + Copper report palette (matches the web application) ----
+FONT_FAMILY = "'IBM Plex Sans', system-ui, sans-serif"
 SURFACE = "#ffffff"
-INK_PRIMARY = "#0b0b0b"
-INK_SECONDARY = "#52514e"
-INK_MUTED = "#898781"
-GRIDLINE = "#e5e5e6"
-AXIS_LINE = "#c7c7c9"
-BORDER = "rgba(11,11,11,0.10)"
-TABLE_OUTER_BORDER = "rgba(11,11,11,0.30)"
+INK_PRIMARY = "#243238"
+INK_SECONDARY = "#43555e"
+INK_MUTED = "#5e6d75"
+GRIDLINE = "#dae2e4"
+AXIS_LINE = "#b8c7cc"
+BORDER = "rgba(36,50,56,0.12)"
+TABLE_OUTER_BORDER = "rgba(36,50,56,0.30)"
 # Just an initial guess for the table figure's height, assuming uniform 28px
 # rows -- _INTERACTION_SCRIPT's fitTableHeight() measures the real rendered
 # content afterward and corrects for any row tall enough to have wrapped
@@ -60,18 +60,18 @@ TABLE_OUTER_BORDER = "rgba(11,11,11,0.30)"
 # .table-wrap's 8px border-radius, too much leaves a visible gap on tables
 # with little/no wrapping).
 TABLE_BOTTOM_PAD = 14
-CATEGORICAL = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948", "#e87ba4", "#eb6834"]
-STATUS_GOOD = "#0ca30c"
-STATUS_SERIOUS = "#ec835a"
-STATUS_CRITICAL = "#d03b3b"
+CATEGORICAL = ["#176e79", "#6269a8", "#9a5638", "#397568", "#8067a2", "#b65358", "#a45c83", "#92713e"]
+STATUS_GOOD = "#397568"
+STATUS_SERIOUS = "#9a5638"
+STATUS_CRITICAL = "#b65358"
 # Buy/sell trade-marker colors: deliberately a different AND brighter/more
 # saturated green/red than STATUS_GOOD/STATUS_CRITICAL, since those are ALSO
 # the increasing/decreasing candle colors shown on the very same chart in
 # Candles view -- the more vivid, higher-saturation shades here keep the
 # buy/sell arrows popping distinctly off the (more muted, natural-toned)
 # candle bodies instead of blending in as "more of the same green/red".
-BUY_COLOR = "#00c853"
-SELL_COLOR = "#ff1744"
+BUY_COLOR = "#21856b"
+SELL_COLOR = "#bf415b"
 
 
 @dataclass(frozen=True)
@@ -111,8 +111,8 @@ class Theme:
 # functions take a Theme param at all.
 LIGHT_THEME = Theme(
     is_dark=False,
-    page_bg="#f6f6f7", surface=SURFACE, header_bg="#eeeeef",
-    shadow="0 1px 3px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.04)",
+    page_bg="#f2f5f5", surface=SURFACE, header_bg="#ffffff",
+    shadow="0 3px 14px rgba(36,50,56,0.025)",
     ink_primary=INK_PRIMARY, ink_secondary=INK_SECONDARY, ink_muted=INK_MUTED,
     gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER,
     categorical=CATEGORICAL, status_good=STATUS_GOOD, status_serious=STATUS_SERIOUS,
@@ -120,22 +120,22 @@ LIGHT_THEME = Theme(
 )
 DARK_THEME = Theme(
     is_dark=True,
-    page_bg="#121214",
-    surface="#1c1d1f",
-    header_bg="#26272b",
-    shadow="0 1px 3px rgba(0,0,0,0.3), 0 8px 24px rgba(0,0,0,0.35)",
-    ink_primary="#f2f1ee",
-    ink_secondary="#b9b7b0",
-    ink_muted="#87857d",
-    gridline="#2c2d30",
-    axis_line="#4a4b4e",
+    page_bg="#151e22",
+    surface="#202d32",
+    header_bg="#202d32",
+    shadow="none",
+    ink_primary="#edf3f2",
+    ink_secondary="#c3d1d4",
+    ink_muted="#abbcc1",
+    gridline="#36494f",
+    axis_line="#536b73",
     border="rgba(255,255,255,0.12)",
-    categorical=["#5b9bea", "#3ecf9a", "#f0b429", "#3ecf3e", "#8a7ae0", "#f16d6d", "#f5a0c0", "#f4936a"],
-    status_good="#2fd12f",
-    status_serious="#f2a181",
-    status_critical="#e2585a",
-    buy_color="#00e676",
-    sell_color="#ff5252",
+    categorical=["#76c0c8", "#b1afe3", "#e0ab8d", "#8db5a4", "#bca5db", "#f09b9d", "#dfa2c3", "#d4bc8b"],
+    status_good="#8db5a4",
+    status_serious="#e0ab8d",
+    status_critical="#f09b9d",
+    buy_color="#78d3ad",
+    sell_color="#ffa0b1",
 )
 
 
@@ -460,6 +460,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
 <!-- Without this, mobile Safari assumes the ~980px desktop viewport this
      page was designed against and scales the whole rendered result down to
      fit the physical screen (~390pt on a phone), shrinking every axis label
@@ -481,7 +482,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
        banner than squeezed into a narrow side gutter). */
     padding: 88px 16px 64px 16px;
     background: var(--page-bg);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     color: var(--ink-primary);
     display: flex;
     flex-direction: column;
@@ -692,7 +693,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     padding: 0 10px;
     border-radius: 999px;
     font-size: 13px;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     color: var(--ink-secondary);
     cursor: pointer;
     user-select: none;
@@ -715,7 +716,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     padding: 0 12px;
     border-radius: 999px;
     font-size: 13px;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     color: var(--ink-muted);
     cursor: pointer;
     user-select: none;
@@ -1005,7 +1006,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border: 1px solid var(--wash-3);
     border-radius: 10px;
     padding: 8px 12px;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 12.5px;
     color: var(--ink-primary);
     box-shadow: 0 4px 16px var(--wash-4);
@@ -1149,7 +1150,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     display: none;
     background: var(--ink-primary);
     color: var(--surface);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 11.5px;
     font-weight: 600;
     padding: 3px 7px;
@@ -1183,7 +1184,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     display: none;
     background: var(--status-critical);
     color: var(--surface);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 11.5px;
     font-weight: 600;
     padding: 3px 7px;
@@ -1207,7 +1208,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     display: none;
     background: var(--ink-secondary);
     color: var(--surface);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 11.5px;
     font-weight: 600;
     padding: 3px 7px;
@@ -1248,7 +1249,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     box-shadow: var(--shadow);
     padding: 16px;
     width: 240px;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
   }}
   .qc-settings-popover--open {{ display: block; }}
   .qc-settings-title {{
@@ -1347,7 +1348,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     opacity: 0;
     transition: opacity 0.14s ease-out;
     color: var(--surface);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 12.5px;
     font-weight: 700;
     padding: 4px 10px;
@@ -1397,7 +1398,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     border: 1px solid var(--wash-4);
     border-radius: 6px;
     padding: 12px;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     cursor: default;
   }}
   .qc-datejump--open .qc-datejump-popover {{ display: block; }}
@@ -1503,7 +1504,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
     background: var(--surface);
     border: 1px solid var(--wash-3);
     box-shadow: var(--shadow);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
     font-size: 13px;
     color: var(--ink-secondary);
     cursor: pointer;

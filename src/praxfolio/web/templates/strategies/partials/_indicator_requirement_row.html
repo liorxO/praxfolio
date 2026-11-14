@@ -10,6 +10,7 @@
       <select name="{{ side }}_conditions[{{ index }}][indicator]">
         <option value="rsi" {% if req.get('indicator', 'rsi') == 'rsi' %}selected{% endif %}>RSI</option>
         <option value="sma" {% if req.get('indicator') == 'sma' %}selected{% endif %}>SMA (% distance from price)</option>
+        <option value="drawdown" {% if req.get('indicator') == 'drawdown' %}selected{% endif %}>Drawdown (% below all-time high)</option>
       </select>
     </label>
     <label class="field">

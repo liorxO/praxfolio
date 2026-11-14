@@ -10,12 +10,14 @@ TEMPLATE = "strategies/forms/_sma_threshold.html"
 
 
 def parse_params(form: FormData) -> dict:
+    buy_threshold = get_float(form, "buy_threshold_percent")
+    sell_threshold = get_float(form, "sell_threshold_percent")
     params: dict = {
         "window": get_int(form, "window") or 20,
         "buy_confirm_days": get_int(form, "buy_confirm_days") or 3,
         "sell_confirm_days": get_int(form, "sell_confirm_days") or 3,
-        "buy_threshold_percent": get_float(form, "buy_threshold_percent") or 2.0,
-        "sell_threshold_percent": get_float(form, "sell_threshold_percent") or 2.0,
+        "buy_threshold_percent": 2.0 if buy_threshold is None else buy_threshold,
+        "sell_threshold_percent": 2.0 if sell_threshold is None else sell_threshold,
     }
     positive_slope_window = get_int(form, "positive_slope_window")
     if positive_slope_window is not None:

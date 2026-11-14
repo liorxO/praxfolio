@@ -4,10 +4,10 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from praxfolio.indicators import rsi, sma
+from praxfolio.indicators import drawdown_from_peak, rsi, sma
 from praxfolio.models import BarSeries
 
-_INDICATORS = {"rsi", "sma"}
+_INDICATORS = {"rsi", "sma", "drawdown"}
 _THRESHOLD_CONDITIONS = {"above", "below"}
 _CROSS_CONDITIONS = {"cross-above", "cross-below"}
 # "positive-slope"/"negative-slope" -- non-strict: flat (equal) bars still
@@ -31,7 +31,7 @@ _CONDITION_LABELS = {
 # Indicators whose own `value` is a percent (of price, or of the indicator's
 # own scale) -- drives whether descriptions append a "%" sign. rsi's value
 # is a plain 0-100 level, not a percent, so it's excluded.
-_PERCENT_INDICATORS = {"sma"}
+_PERCENT_INDICATORS = {"sma", "drawdown"}
 
 
 def _run_length(cond: pd.Series) -> pd.Series:
@@ -250,6 +250,9 @@ class IndicatorRequirement:
 
     indicator: str
     indicator_period: int = 14
+    # Unused (left at its default) for indicator="drawdown" -- drawdown is
+    # measured against a running all-time-high, not a windowed lookback, so
+    # it has no period to configure. See _compare_series/display_name.
     require: list[dict] = field(default_factory=list)
     enabled: bool = True
     # A toggle, not a delete -- leaves indicator/indicator_period/require in
@@ -298,32 +301,39 @@ class IndicatorRequirement:
 
     def _compare_series(self, bars: BarSeries) -> pd.Series:
         """The series threshold/crossing conditions actually compare
-        against -- RSI's own 0-100 line, or price's percent distance from
-        its own SMA."""
+        against -- RSI's own 0-100 line, price's percent distance from its
+        own SMA, or price's percent distance below its own running
+        all-time-high (drawdown -- 0 at a new high, negative underwater)."""
         if self.indicator == "rsi":
             return rsi(bars.closes, self.indicator_period)
+        if self.indicator == "drawdown":
+            return drawdown_from_peak(bars.closes)
         sma_line = sma(bars.closes, self.indicator_period)
         return (bars.closes - sma_line) / sma_line * 100
 
     def chart_series(self, bars: BarSeries) -> pd.Series:
         """What gets drawn on the chart -- same as _compare_series for rsi
-        (it IS the 0-100 oscillator), but the raw SMA line ($) rather than
-        the percent-distance number for sma, since the actual moving average
-        overlaid on price is far more legible than a squiggly percent-
-        distance line would be. Also what a slope condition's own trend
-        check runs against (see Condition.trigger()) -- the raw line's own
-        direction, e.g. whether the SMA itself is trending up, NOT the
-        direction of the %-distance-from-price value _compare_series uses,
-        which is a different quantity entirely."""
-        if self.indicator == "rsi":
+        (it IS the 0-100 oscillator) and drawdown (already the exact
+        quantity worth plotting, no separate raw/percent split the way SMA
+        has), but the raw SMA line ($) rather than the percent-distance
+        number for sma, since the actual moving average overlaid on price is
+        far more legible than a squiggly percent-distance line would be.
+        Also what a slope condition's own trend check runs against (see
+        Condition.trigger()) -- the raw line's own direction, e.g. whether
+        the SMA itself is trending up, NOT the direction of the
+        %-distance-from-price value _compare_series uses, which is a
+        different quantity entirely."""
+        if self.indicator in ("rsi", "drawdown"):
             return self._compare_series(bars)
         return sma(bars.closes, self.indicator_period)
 
     @property
     def is_secondary(self) -> bool:
-        """True for oscillator-type indicators (fixed 0-100 scale, own
-        subplot row), False for indicators sharing price's own $ scale."""
-        return self.indicator == "rsi"
+        """True for oscillator-type indicators (fixed/bounded own scale, own
+        subplot row) -- rsi (0-100) and drawdown (<=0, unbounded below but
+        never positive, nothing like price's own $ scale) -- False for
+        indicators sharing price's own $ scale (sma)."""
+        return self.indicator in ("rsi", "drawdown")
 
     @property
     def is_active(self) -> bool:
@@ -340,6 +350,13 @@ class IndicatorRequirement:
 
     @property
     def display_name(self) -> str:
+        # drawdown ignores indicator_period entirely (it's a running
+        # all-time-high, not a windowed lookback -- see
+        # drawdown_from_peak/_compare_series) -- the "(N)" suffix would
+        # misleadingly imply it's configurable when it's just the dataclass
+        # field's own unused default.
+        if self.indicator == "drawdown":
+            return "DRAWDOWN"
         return f"{self.indicator.upper()}({self.indicator_period})"
 
     @property

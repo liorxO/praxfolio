@@ -1,22 +1,5 @@
-{% extends "base.html" %}
-{% block title %}Dashboard – praxfolio{% endblock %}
-{% block content %}
-<div class="page-header">
-  <h1>Dashboard</h1>
-  <p class="page-subtitle">Welcome back, {{ user.email }}.</p>
-</div>
-<div class="card-grid">
-  <a class="card action-card" href="/strategies">
-    <h2>Strategy library</h2>
-    <p>Build and save strategies without hand-writing YAML.</p>
-  </a>
-  <a class="card action-card" href="/runs">
-    <h2>Backtest runs</h2>
-    <p>Browse past backtest results and reports.</p>
-  </a>
-  <a class="card action-card" href="/charts">
-    <h2>Price charts</h2>
-    <p>Look up a symbol's price and indicators.</p>
-  </a>
-</div>
+{% extends "base.html" %}{% block title %}Overview – praxfolio{% endblock %}{% block content %}
+<div class="page-header"><div class="section-eyebrow">Research workspace</div><h1>Build a strategy. Test the idea.</h1><p class="page-subtitle">A clear view of your rules, risk, and results.</p></div>
+<div class="dashboard-hero"><div><span class="section-eyebrow">Your next experiment</span><h2>From market signal<br>to a repeatable plan.</h2><p>Define your assets, set your rules, and compare your strategy against the market.</p><a class="btn btn-primary" href="/strategies/new"><i data-icon="plus"></i>New strategy</a><a class="hero-link" href="/strategies/import">Explore example strategies <span aria-hidden="true">→</span></a></div><div class="workflow" aria-label="Research process"><div><span>01</span><strong>Define</strong><p>Assets &amp; entry rules</p></div><div><span>02</span><strong>Protect</strong><p>Exits &amp; risk controls</p></div><div><span>03</span><strong>Evaluate</strong><p>Backtests &amp; benchmarks</p></div></div></div>
+<div class="card-grid"><a class="card action-card" href="/strategies"><i data-icon="sliders"></i><h2>Strategy library</h2><p>Create, refine, and organize your investment rules.</p><span class="card-link">View strategies →</span></a><a class="card action-card" href="/runs"><i data-icon="flask"></i><h2>Backtests</h2><p>Review your historical results and detailed reports.</p><span class="card-link">View results →</span></a><a class="card action-card" href="/charts"><i data-icon="chart"></i><h2>Price charts</h2><p>Explore prices, moving averages, and market trends.</p><span class="card-link">Explore charts →</span></a></div>
 {% endblock %}

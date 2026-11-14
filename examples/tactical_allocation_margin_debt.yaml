@@ -1,0 +1,43 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # First matching state (top to bottom) wins each bar. FINRA aggregate
+      # margin debt up more than 50% year-over-year has historically marked
+      # unsustainable leverage-fueled euphoria (peaked right at the 2000 and
+      # 2007 tops) -- de-risk out of the 3x product and into its 1x
+      # underlying until growth cools back off, rather than trying to call
+      # the top itself.
+      - name: deleveraged
+        when:
+          macro: finra_margin_debt_yoy
+          require:
+            - condition: above
+              value: 50
+        candidates: [QQQ]
+
+      - name: leveraged
+        candidates: [TQQQ]
+
+    cash_buffer_percent: 0
+
+backtest:
+  symbols: [QQQ, TQQQ, SPY]
+  start: 2013-01-01
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - QQQ:buy-and-hold
+    - SPY:buy-and-hold
+    - buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    Holds TQQQ (3x QQQ) by default, switching to plain QQQ whenever FINRA
+    aggregate margin debt is up more than 50% year-over-year (a systemic
+    leverage/euphoria warning that preceded the 2000 and 2007 tops), and
+    back to TQQQ once that growth rate cools back under 50%.

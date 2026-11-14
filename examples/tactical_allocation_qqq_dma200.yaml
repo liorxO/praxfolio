@@ -1,0 +1,42 @@
+strategy:
+  name: tactical-allocation
+  params:
+    states:
+      # Single state, gated off QQQ's own SMA(200) -- percent distance
+      # below 0 means price is under its 200-day moving average. When QQQ
+      # is below its SMA(200) no state matches, so the strategy holds
+      # nothing (flat/cash) and earns cash_yield_percent below instead of
+      # an actual cash-like ETF (BOXX only launched Dec 2022, which would
+      # otherwise cap how far back this can be backtested).
+      - name: risk-on
+        when:
+          symbol: QQQ
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: above
+              value: 0
+        candidates: [TQQQ]
+
+    cash_buffer_percent: 0
+
+backtest:
+  # As old as possible: bounded by TQQQ's own inception (Feb 2010), not by
+  # a cash-substitute ETF.
+  symbols: [QQQ, TQQQ]
+  start: 2010-02-11
+  fill_timing: close
+  cash_yield_percent: 4.0
+  capital: 10000
+  benchmarks:
+    - QQQ:buy-and-hold
+
+commission:
+  preset: zero
+
+report:
+  description: >
+    Simple QQQ 200-day moving average timing model: holds TQQQ (3x QQQ)
+    when QQQ is above its 200-day SMA, and sits in cash (earning the
+    account's assumed 4% annual cash yield) when QQQ falls below its
+    200-day SMA.

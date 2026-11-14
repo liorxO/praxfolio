@@ -1,29 +1,9 @@
-<div class="card form-section">
-  <h2>SMA Threshold parameters</h2>
-  <div class="field-grid">
-    <label class="field">
-      <span>SMA window (bars)</span>
-      <input type="number" name="window" value="{{ params.get('window', 20) }}">
-    </label>
-    <label class="field">
-      <span>Buy confirm days</span>
-      <input type="number" name="buy_confirm_days" value="{{ params.get('buy_confirm_days', 3) }}">
-    </label>
-    <label class="field">
-      <span>Sell confirm days</span>
-      <input type="number" name="sell_confirm_days" value="{{ params.get('sell_confirm_days', 3) }}">
-    </label>
-    <label class="field">
-      <span>Buy threshold % above SMA</span>
-      <input type="number" step="0.1" name="buy_threshold_percent" value="{{ params.get('buy_threshold_percent', 2.0) }}">
-    </label>
-    <label class="field">
-      <span>Sell threshold % below SMA</span>
-      <input type="number" step="0.1" name="sell_threshold_percent" value="{{ params.get('sell_threshold_percent', 2.0) }}">
-    </label>
-    <label class="field">
-      <span>Positive slope window, bars (optional)</span>
-      <input type="number" name="positive_slope_window" value="{{ params.get('positive_slope_window', '') }}">
-    </label>
-  </div>
-</div>
+<div class="card form-section" data-sma-fields><div class="section-eyebrow">02 / Signal</div><h2>Simple moving average</h2><p class="field-hint">Enter above the average. Exit below it and wait in cash.</p>
+<label class="field"><span>SMA period · trading days</span><input type="number" name="window" min="1" value="{{ params.get('window', 20) }}" data-presets="20,50,100,200" data-unit="days"></label>
+<div class="signal-note"><i data-icon="trending-up"></i><div><strong>Above the SMA → Invest</strong><p>Your entry threshold and confirmation determine when to buy.</p></div></div><div class="signal-note cash-note"><i data-icon="wallet"></i><div><strong>Below the SMA → Cash</strong><p>Your exit threshold and risk controls determine when to sell.</p></div></div>
+<details class="disclosure" {% if params.get('buy_confirm_days',3) != 1 or params.get('sell_confirm_days',3) != 1 or params.get('buy_threshold_percent',2) != 0 or params.get('sell_threshold_percent',2) != 0 %}open{% endif %}><summary>Entry &amp; exit confirmation</summary><div class="field-grid">
+<label class="field"><span>Entry confirmation · days</span><input type="number" name="buy_confirm_days" min="1" value="{{ params.get('buy_confirm_days',3) }}"></label>
+<label class="field"><span>Exit confirmation · days</span><input type="number" name="sell_confirm_days" min="1" value="{{ params.get('sell_confirm_days',3) }}"></label>
+<label class="field"><span>Entry threshold · % above SMA</span><input type="number" name="buy_threshold_percent" min="0" step="0.1" value="{{ params.get('buy_threshold_percent',2.0) }}"></label>
+<label class="field"><span>Exit threshold · % below SMA</span><input type="number" name="sell_threshold_percent" min="0" step="0.1" value="{{ params.get('sell_threshold_percent',2.0) }}"></label>
+<label class="field"><span>Positive slope window · optional</span><input type="number" name="positive_slope_window" min="1" value="{{ params.get('positive_slope_window','') }}"></label></div></details></div>

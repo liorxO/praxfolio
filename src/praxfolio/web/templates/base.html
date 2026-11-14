@@ -1,33 +1,24 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}praxfolio{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/htmx.min.js"></script>
-  <script src="/static/app.js"></script>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('praxfolio-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css?v=20261114-report">
+  <script src="/static/htmx.min.js" defer></script><script src="/static/app.js?v=20261114-report" defer></script>
 </head>
-<body>
-  {% if user %}
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="/">praxfolio</a>
-      <nav class="topnav">
-        <a href="/">Dashboard</a>
-        <a href="/strategies">Strategies</a>
-        <a href="/runs">Runs</a>
-        <a href="/charts">Charts</a>
-      </nav>
-      <form action="/logout" method="post" class="logout-form">
-        <span class="user-email">{{ user.email }}</span>
-        <button type="submit" class="btn btn-ghost">Log out</button>
-      </form>
-    </div>
-  </header>
-  {% endif %}
-  <main class="page">
-    {% block content %}{% endblock %}
-  </main>
-</body>
-</html>
+<body class="{% block body_class %}{% endblock %}">
+<header class="topbar"><div class="topbar-inner">
+  <a class="brand" href="/">praxfolio</a>
+  {% if user %}<nav class="topnav" aria-label="Main navigation">
+    {% for href, label, key in [('/', 'Overview', 'overview'),('/strategies','Strategies','strategies'),('/runs','Backtests','runs'),('/charts','Charts','charts')] %}
+    <a href="{{ href }}" {% if (href == '/' and request.url.path == '/') or (href != '/' and request.url.path.startswith(href)) %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>{% endif %}
+  <div class="account-controls"><div class="appearance-switch" role="group" aria-label="Appearance"><button type="button" data-theme="light" aria-label="Light appearance"><i data-icon="sun"></i><span>Light</span></button><button type="button" data-theme="dark" aria-label="Dark appearance"><i data-icon="moon"></i><span>Dark</span></button></div>
+  {% if user %}<form action="/logout" method="post" class="logout-form"><span class="user-email" title="{{ user.email }}">{{ user.email }}</span><button type="submit" class="btn btn-ghost btn-small">Log out</button></form>{% endif %}</div>
+</div></header>
+<main class="page">{% block content %}{% endblock %}</main>
+</body></html>

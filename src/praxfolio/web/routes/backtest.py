@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session as DBSession
 
 from ..db import get_db
@@ -9,6 +9,7 @@ from ..dependencies import require_login
 from ..models import BacktestRun, Strategy, User
 from ..paths import user_reports_dir
 from ..reports import run_backtest
+from ..report_theme import themed_report_html
 from ..templating import templates
 from .builder import shared
 
@@ -62,7 +63,7 @@ def list_runs(request: Request, user: User = Depends(require_login), db: DBSessi
 
 
 @router.get("/runs/{run_id}")
-def view_run(run_id: int, user: User = Depends(require_login), db: DBSession = Depends(get_db)):
+def view_run(request: Request, run_id: int, user: User = Depends(require_login), db: DBSession = Depends(get_db)):
     run = _get_owned_run(db, user, run_id)
     if run is None:
         raise HTTPException(status_code=404)
@@ -73,4 +74,18 @@ def view_run(run_id: int, user: User = Depends(require_login), db: DBSession = D
     path = user_reports_dir(user.id) / run.report_path
     if not path.exists():
         raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="text/html")
+    return templates.TemplateResponse(request, "backtest/report.html", {"user": user, "run": run})
+
+
+@router.get("/runs/{run_id}/document", response_class=HTMLResponse)
+def view_run_document(run_id: int, user: User = Depends(require_login), db: DBSession = Depends(get_db)):
+    run = _get_owned_run(db, user, run_id)
+    if run is None:
+        raise HTTPException(status_code=404)
+    if run.status != "success" or not run.report_path:
+        raise HTTPException(status_code=404)
+    directory = user_reports_dir(user.id).resolve()
+    path = (directory / run.report_path).resolve()
+    if path.parent != directory or not path.is_file():
+        raise HTTPException(status_code=404)
+    return HTMLResponse(themed_report_html(path.read_text()), headers={"Cache-Control": "no-store", "X-Frame-Options": "SAMEORIGIN"})

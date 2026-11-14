@@ -13,6 +13,7 @@
       <option value="single" {% if kind == 'single' %}selected{% endif %}>Single symbol</option>
       <option value="breadth" {% if kind == 'breadth' %}selected{% endif %}>Basket average (breadth)</option>
       <option value="compare" {% if kind == 'compare' %}selected{% endif %}>Basket vs basket (compare)</option>
+      <option value="macro" {% if kind == 'macro' %}selected{% endif %}>Macro series</option>
     </select>
   </label>
   <div id="state-{{ state_index }}-gate-{{ gate_index }}-fields">

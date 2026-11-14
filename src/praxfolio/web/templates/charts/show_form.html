@@ -23,7 +23,7 @@
       </label>
       <label class="field">
         <span>Resolution</span>
-        <select name="resolution">
+        <select data-segment name="resolution">
           {% for r in ['1d', '1h', '30m', '15m', '5m', '1m'] %}
           <option value="{{ r }}" {% if r == '1d' %}selected{% endif %}>{{ r }}</option>
           {% endfor %}
@@ -42,7 +42,7 @@
       </label>
       <label class="field">
         <span>Comparison basis (multi-symbol only)</span>
-        <select name="basis">
+        <select data-segment name="basis">
           <option value="price" selected>Price</option>
           <option value="indexed">Indexed</option>
           <option value="return">Return</option>

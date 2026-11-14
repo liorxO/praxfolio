@@ -2,13 +2,13 @@
 {% set comm = config.get('commission', {}) %}
 {% set contrib = config.get('contribution', {}) %}
 <div class="card form-section">
-  <h2>Backtest defaults</h2>
+  <h2>Simulation parameters</h2>
   <p class="field-hint">Used whenever this strategy is run; symbols/dates/capital can be overridden per-run.</p>
   <div class="field-grid">
-    <label class="field field-wide">
+    {% if show_symbols|default(true) %}<label class="field field-wide">
       <span>Symbols (comma-separated)</span>
       <input type="text" name="symbols" value="{{ bt.get('symbols', [])|join(', ') }}" placeholder="AAPL, MSFT">
-    </label>
+    </label>{% endif %}
     <label class="field">
       <span>Start date</span>
       <input type="date" name="start" value="{{ (bt.get('start') or '')[:10] }}">
@@ -20,7 +20,7 @@
     <label class="field">
       <span>Resolution</span>
       {% set res = bt.get('resolution', '1d') %}
-      <select name="resolution">
+      <select data-segment name="resolution">
         {% for r in ['1d', '1h', '30m', '15m', '5m', '1m'] %}
         <option value="{{ r }}" {% if r == res %}selected{% endif %}>{{ r }}</option>
         {% endfor %}
@@ -28,12 +28,12 @@
     </label>
     <label class="field">
       <span>Starting capital</span>
-      <input type="number" step="100" name="capital" value="{{ bt.get('capital', 100000) }}">
+      <input type="number" step="100" name="capital" min="1" data-presets="10000,25000,100000" data-unit="USD" value="{{ bt.get('capital', 100000) }}">
     </label>
     <label class="field">
-      <span>Fill timing</span>
+      <span>Execution timing</span>
       {% set ft = bt.get('fill_timing', 'close') %}
-      <select name="fill_timing">
+      <select data-segment name="fill_timing">
         <option value="close" {% if ft == 'close' %}selected{% endif %}>Close</option>
         <option value="next_open" {% if ft == 'next_open' %}selected{% endif %}>Next open</option>
       </select>
@@ -44,7 +44,7 @@
     </label>
     <label class="field">
       <span>Cash yield %/year (optional)</span>
-      <input type="number" step="0.1" name="cash_yield_percent" value="{{ bt.get('cash_yield_percent', '') or '' }}">
+      <input type="number" step="0.1" name="cash_yield_percent" data-presets="0,2,4" data-unit="% / year" value="{{ bt.get('cash_yield_percent') or 0 }}">
     </label>
     <label class="field field-wide">
       <span>Benchmarks (comma-separated)</span>
@@ -52,12 +52,12 @@
     </label>
   </div>
 
-  <h2>Commission &amp; contribution</h2>
+  <h2>Fees &amp; contributions</h2>
   <div class="field-grid">
     <label class="field">
       <span>Commission preset</span>
       {% set cp = comm.get('preset', 'alpaca') %}
-      <select name="commission_preset">
+      <select data-segment name="commission_preset">
         {% for c in ['alpaca', 'ibkr-fixed', 'ibkr-tiered', 'zero', 'per-share', 'percentage'] %}
         <option value="{{ c }}" {% if c == cp %}selected{% endif %}>{{ c }}</option>
         {% endfor %}
@@ -86,7 +86,7 @@
     <label class="field">
       <span>Contribution frequency</span>
       {% set cf = contrib.get('frequency', 'monthly') %}
-      <select name="contribution_frequency">
+      <select data-segment name="contribution_frequency">
         {% for f in ['daily', 'weekly', 'monthly', 'yearly'] %}
         <option value="{{ f }}" {% if f == cf %}selected{% endif %}>{{ f }}</option>
         {% endfor %}
