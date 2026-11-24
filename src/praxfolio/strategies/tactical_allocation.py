@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from praxfolio.data.macro import MACRO_LABELS, macro_series_aligned
+from .state_config import normalize_state_params
 from praxfolio.indicators import rsi as compute_rsi
 from praxfolio.indicators import sma as compute_sma
 from praxfolio.models import BarSeries
@@ -249,6 +250,8 @@ _Gate = IndicatorRequirement | _BreadthGate | _CompareGate | _MacroGate
 
 def _gate_trigger(gate: _Gate, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
     if isinstance(gate, IndicatorRequirement):
+        if gate.symbol not in universe:
+            raise ValueError(f"Signal symbol '{gate.symbol}' must be in the backtest universe")
         return gate.trigger(universe[gate.symbol]).reindex(calendar, fill_value=False)
     return gate.trigger(universe, calendar)  # _BreadthGate | _CompareGate share this same signature
 
@@ -304,6 +307,7 @@ class _AllocationState:
     select_direction: str
     select_count: int
     select_window: int
+    release_gates: list[_Gate] = field(default_factory=list)
 
     def matches(self, universe: dict[str, BarSeries], calendar: pd.Index) -> pd.Series:
         if not self.gates:
@@ -334,6 +338,12 @@ class _AllocationState:
             if i:
                 parts.append((" AND ", "text"))
             parts.extend(_gate_condition_parts(gate))
+        if self.release_gates:
+            parts.append((" · Remains active until release: ", "text"))
+            for i, gate in enumerate(self.release_gates):
+                if i:
+                    parts.append((" → then on a later bar ", "text"))
+                parts.extend(_gate_condition_parts(gate))
         return parts
 
     def describe(self, universe: dict[str, BarSeries], calendar: pd.Index, t: pd.Timestamp) -> str:
@@ -421,6 +431,12 @@ class TacticalAllocationStrategy(Strategy):
     a deliberate mean-reversion/laggard pick, not a bug -- e.g. "buy the 2
     biggest laggards of this basket, expecting them to catch up."
 
+    Legacy `hibernation` input is converted to an ordinary state with release steps
+    after the signal asset closes more than `threshold_percent` above its
+    `window`-bar SMA. Unlike the allocation rows, this regime remembers the
+    exit: it only resets after a later below-SMA close and a fresh above-SMA
+    close. Disabled by default; built from supplied history without lookahead.
+
     `candidates: [CASH]` (see the CASH constant above) is the one exception:
     a reserved keyword, not a real ticker, meaning "hold nothing, just earn
     the engine's own cash_yield_percent" -- for a state that needs to name
@@ -433,12 +449,15 @@ class TacticalAllocationStrategy(Strategy):
 
     states: list[dict] = field(default_factory=list)
     cash_buffer_percent: float = 0.0
+    hibernation: dict = field(default_factory=dict)
 
     entry_stop: EntryStop | None = None
     trailing_stop: TrailingStop | None = None
     reentry_policy: ReentryPolicy | None = None
 
     def __post_init__(self) -> None:
+        self.states = normalize_state_params({'states': self.states, 'hibernation': self.hibernation})['states']
+        self.hibernation = {}  # legacy input only; all behavior now belongs to states
         if not self.states:
             raise ValueError("states must have at least one entry")
         if not 0 <= self.cash_buffer_percent < 100:
@@ -457,6 +476,7 @@ class TacticalAllocationStrategy(Strategy):
                 raise ValueError(f"state '{name}': {CASH} can't be mixed with real symbols -- use it alone")
             when = raw.pop("when", None)
             select = raw.pop("select", {})
+            release = raw.pop("release", [])
             if raw:
                 raise ValueError(f"state '{name}' has unknown field(s): {', '.join(raw)}")
 
@@ -468,6 +488,15 @@ class TacticalAllocationStrategy(Strategy):
             if when is not None:
                 when_list = when if isinstance(when, list) else [when]
                 gates = [_parse_gate(name, raw_gate) for raw_gate in when_list]
+
+            release_list = release if isinstance(release, list) else [release]
+            release_gates = [_parse_gate(name, step) for step in release_list]
+            if release_gates and not gates:
+                raise ValueError(f"state '{name}' needs entry conditions before release conditions")
+            for step in release_gates:
+                conditions = getattr(step, 'conditions', None)
+                if conditions is not None and not any(c.enabled for c in conditions):
+                    raise ValueError(f"state '{name}' release steps need an enabled condition")
 
             select_direction = select.get("direction", "strongest")
             if select_direction not in _SELECT_DIRECTIONS:
@@ -495,11 +524,13 @@ class TacticalAllocationStrategy(Strategy):
             parsed.append(
                 _AllocationState(
                     name, list(candidates), gates,
-                    select_direction, select_count, select_window,
+                    select_direction, select_count, select_window, release_gates,
                 )
             )
 
         self._states = parsed
+        if len({s.name for s in parsed}) != len(parsed):
+            raise ValueError("State names must be unique")
         self._states_by_name = {s.name: s for s in parsed}
         self._max_concurrent = max(s.select_count for s in parsed)
 
@@ -507,7 +538,7 @@ class TacticalAllocationStrategy(Strategy):
     def warmup_bars(self) -> int:
         periods = []
         for state in self._states:
-            for gate in state.gates:
+            for gate in state.gates + state.release_gates:
                 if isinstance(gate, (IndicatorRequirement, _BreadthGate)):
                     periods.append(gate.indicator_period + gate.confirm_bars_needed)
                 elif isinstance(gate, _CompareGate):
@@ -527,18 +558,40 @@ class TacticalAllocationStrategy(Strategy):
         # WHY a given bar's pick is what it is (see _AllocationState.describe)
         # without re-running every state's own matches() a second time.
         matched_state = pd.Series([None] * len(calendar), index=calendar, dtype=object)
-        already_matched = pd.Series(False, index=calendar)
 
-        for state in self._states:
-            matched = state.matches(universe, calendar)
-            take = matched & ~already_matched
-            if not take.any():
-                continue
-            picked = self._pick_candidates(state, universe, calendar)
-            selection = selection.where(~take, picked)
-            matched_state = matched_state.where(~take, state.name)
-            already_matched = already_matched | take
-
+        triggers = [state.matches(universe, calendar).fillna(False).to_numpy(dtype=bool)
+                    for state in self._states]
+        releases = [[_gate_trigger(gate, universe, calendar).fillna(False).to_numpy(dtype=bool)
+                     for gate in state.release_gates] for state in self._states]
+        picks = [self._pick_candidates(state, universe, calendar) for state in self._states]
+        active = [False] * len(self._states)
+        progress = [0] * len(self._states)
+        holding = pd.Series(False, index=calendar)
+        for bar in range(len(calendar)):
+            released = set()
+            # Update remembered states on every bar, including when a higher state wins.
+            for i in range(len(self._states)):
+                if not active[i]:
+                    continue
+                if triggers[i][bar]:
+                    progress[i] = 0  # a fresh entry trigger restarts the release sequence
+                elif releases[i][progress[i]][bar]:
+                    progress[i] += 1  # at most one step per bar, strictly in sequence
+                    if progress[i] == len(releases[i]):
+                        active[i] = False
+                        progress[i] = 0
+                        released.add(i)
+            for i, state in enumerate(self._states):
+                if i in released or not (active[i] or triggers[i][bar]):
+                    continue
+                holding.iloc[bar] = active[i] and not triggers[i][bar]
+                if releases[i] and not active[i]:
+                    active[i] = True  # only a winning state can enter its hold phase
+                    progress[i] = 0
+                selection.iloc[bar] = picks[i].iloc[bar]
+                matched_state.iloc[bar] = state.name
+                break
+        self._holding_state = holding
         self._selection = selection
         self._matched_state = matched_state
         self._universe = universe
@@ -591,6 +644,10 @@ class TacticalAllocationStrategy(Strategy):
             state = self._states_by_name.get(matched_state.loc[t])
             if state is None:
                 return None
+            if self._holding_state.loc[t]:
+                release_text = ' → then '.join(''.join(text for text, _ in _gate_condition_parts(gate))
+                                               for gate in state.release_gates)
+                return f"'{state.name}' remains active; awaiting release: {release_text}"
             return f"'{state.name}' matched: {state.describe(self._universe, calendar, t)}"
 
         buy_reason = pd.Series(index=calendar, dtype=object)
@@ -605,10 +662,11 @@ class TacticalAllocationStrategy(Strategy):
         sell_reason = pd.Series(index=calendar, dtype=object)
         for t in sell_trigger[sell_trigger].index:
             next_pick = selection.loc[t]
-            if not next_pick:
-                sell_reason.loc[t] = f"Tactical allocation sells {symbol} (no state matched -- moving to cash)"
-                continue
             reason = explain(t)
+            if not next_pick:
+                sell_reason.loc[t] = (f"{reason} → sells {symbol} for CASH" if reason
+                                      else f"Tactical allocation sells {symbol} (no state matched -- moving to cash)")
+                continue
             sell_reason.loc[t] = (
                 f"{reason} → sells {symbol} for {', '.join(sorted(next_pick))}" if reason
                 else f"Tactical allocation sells {symbol} for {', '.join(sorted(next_pick))}"
@@ -635,7 +693,7 @@ class TacticalAllocationStrategy(Strategy):
         indicators: dict[str, pd.Series] = {}
         secondary_indicators: dict[str, pd.Series] = {}
         for state in self._states:
-            for gate in state.gates:
+            for gate in state.gates + state.release_gates:
                 if isinstance(gate, IndicatorRequirement):
                     if gate.symbol != bars.symbol or not gate.show_on_chart:
                         continue
@@ -659,7 +717,7 @@ class TacticalAllocationStrategy(Strategy):
         # still gets drawn, just without matching reference lines here).
         lines: dict[str, list[tuple[float, str]]] = {}
         for state in self._states:
-            for gate in state.gates:
+            for gate in state.gates + state.release_gates:
                 if not (isinstance(gate, IndicatorRequirement) and gate.symbol == symbol and gate.show_on_chart):
                     continue
                 if not gate.is_secondary:

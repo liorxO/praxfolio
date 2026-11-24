@@ -39,7 +39,7 @@
   <div id="state-{{ index }}-gates" class="repeat-list nested" data-next-index="{{ when_list|length }}">
     {% for gate in when_list %}
       {% set kind = 'compare' if 'compare' in gate else ('macro' if 'macro' in gate else ('breadth' if 'symbols' in gate else 'single')) %}
-      {% with state_index=index, gate_index=loop.index0, gate=gate, kind=kind %}
+      {% with state_index=index, gate_index=loop.index0, gate=gate, kind=kind, gate_group='when' %}
         {% include "strategies/partials/_gate_row.html" %}
       {% endwith %}
     {% endfor %}
@@ -48,4 +48,20 @@
           hx-get="/strategies/builder/tactical-allocation/gate-row"
           hx-vals='js:{state_index: {{ index }}, gate_index: nextIndex("state-{{ index }}-gates")}'
           hx-target="#state-{{ index }}-gates" hx-swap="beforeend">+ Add gate</button>
+
+  <h3 class="subsection-title">Release sequence (optional)</h3>
+  <p class="field-hint">After this state first wins, it continues to match until these steps complete in order, on separate bars. A new entry trigger restarts the sequence.</p>
+  {% set releases = state.get('release') or [] %}
+  <div id="state-{{ index }}-release" class="repeat-list nested" data-next-index="{{ releases|length }}">
+    {% for gate in releases %}
+      {% set kind = 'compare' if 'compare' in gate else ('macro' if 'macro' in gate else ('breadth' if 'symbols' in gate else 'single')) %}
+      {% with state_index=index, gate_index=loop.index0, gate=gate, kind=kind, gate_group='release' %}
+        {% include "strategies/partials/_gate_row.html" %}
+      {% endwith %}
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-ghost btn-small" data-add-release
+          hx-get="/strategies/builder/tactical-allocation/gate-row"
+          hx-vals='js:{state_index: {{ index }}, gate_index: nextIndex("state-{{ index }}-release"), gate_group: "release"}'
+          hx-target="#state-{{ index }}-release" hx-swap="beforeend">+ Add release step</button>
 </div>

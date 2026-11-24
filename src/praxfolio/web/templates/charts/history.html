@@ -14,7 +14,7 @@
   <tbody>
     {% for chart in charts %}
     <tr>
-      <td><a href="/charts/{{ chart.id }}">{{ chart.symbols }}</a></td>
+      <td><a class="asset-badge-list" href="/charts/{{ chart.id }}">{% for symbol in chart.symbols.split(',') %}<span data-asset-code="{{ symbol|trim|upper }}">{{ symbol|trim }}</span>{% endfor %}</a></td>
       <td>{{ chart.params_json.get('resolution', '1d') }}</td>
       <td>{{ chart.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
     </tr>

@@ -1,3 +1,4 @@
+{% set gate_group = gate_group|default('when') %}
 <div class="repeat-row card nested-card">
   <div class="repeat-row-header">
     <strong>Gate #{{ gate_index + 1 }}</strong>
@@ -5,18 +6,19 @@
   </div>
   <label class="field combine-field">
     <span>Gate kind</span>
-    <select name="states[{{ state_index }}][when][{{ gate_index }}][kind]"
+    <select id="state-{{ state_index }}-{{ gate_group }}-gate-{{ gate_index }}-kind"
+            name="states[{{ state_index }}][{{ gate_group }}][{{ gate_index }}][kind]"
             hx-get="/strategies/builder/tactical-allocation/gate-kind-fields"
             hx-trigger="change"
-            hx-target="#state-{{ state_index }}-gate-{{ gate_index }}-fields"
-            hx-vals='js:{state_index: {{ state_index }}, gate_index: {{ gate_index }}, kind: this.value}'>
+            hx-target="#state-{{ state_index }}-{{ gate_group }}-gate-{{ gate_index }}-fields"
+            hx-vals='js:{state_index: {{ state_index }}, gate_index: {{ gate_index }}, gate_group: "{{ gate_group }}", kind: document.getElementById("state-{{ state_index }}-{{ gate_group }}-gate-{{ gate_index }}-kind").value}'>
       <option value="single" {% if kind == 'single' %}selected{% endif %}>Single symbol</option>
       <option value="breadth" {% if kind == 'breadth' %}selected{% endif %}>Basket average (breadth)</option>
       <option value="compare" {% if kind == 'compare' %}selected{% endif %}>Basket vs basket (compare)</option>
       <option value="macro" {% if kind == 'macro' %}selected{% endif %}>Macro series</option>
     </select>
   </label>
-  <div id="state-{{ state_index }}-gate-{{ gate_index }}-fields">
+  <div id="state-{{ state_index }}-{{ gate_group }}-gate-{{ gate_index }}-fields">
     {% include "strategies/partials/_gate_kind_fields.html" %}
   </div>
 </div>

@@ -22,6 +22,7 @@ function removeRow(button) { const row = button.closest('.repeat-row'); if (row)
     'chevron-right':'m9 5 7 7-7 7', 'chevron-up':'m5 15 7-7 7 7', 'chevron-down':'m5 9 7 7 7-7',
     'trending-up':'m4 17 6-6 4 3 6-10m-6 0h6v6',
     off:'M4 4l16 16M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9',
+    trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
     receipt:'M5 3v18l3-2 4 2 4-2 3 2V3l-3 2-4-2-4 2zM8 9h8M8 13h6',
     layers:'m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',
     clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2'
@@ -30,6 +31,22 @@ function removeRow(button) { const row = button.closest('.repeat-row'); if (row)
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','icon');svg.setAttribute('aria-hidden','true');
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]||paths.sliders);svg.append(path);return svg;
   }
+  function assetMark(symbol) {
+    const mark = document.createElement('span');
+    mark.className = 'asset-mark';
+    mark.dataset.ticker = symbol.toUpperCase();
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = symbol === 'CASH' ? '$' : symbol.match(/[A-Z0-9]/)?.[0] || '•';
+    return mark;
+  }
+  function assetBadge(symbol) {
+    const badge = document.createElement('span');
+    const cash = symbol === 'CASH';
+    badge.className = cash ? 'asset-badge asset-badge-cash' : 'asset-badge';
+    badge.append(assetMark(symbol), document.createTextNode(cash ? 'Cash' : symbol));
+    return badge;
+  }
+  window.praxfolioUI = { icon, assetMark, assetBadge };
   function icons(root=document) { root.querySelectorAll('[data-icon]').forEach(el=>el.replaceWith(icon(el.dataset.icon))); }
   let uid=0;
   function fieldLabel(control) {
@@ -71,7 +88,7 @@ function removeRow(button) { const row = button.closest('.repeat-row'); if (row)
   function symbolPicker(input){
     if(input.dataset.pickerReady)return;input.dataset.pickerReady='true';const {caption}=fieldLabel(input);const group=document.createElement('div');group.className='asset-options';group.setAttribute('role','group');if(caption)group.setAttribute('aria-labelledby',caption.id);input.before(group);
     const presets=['QQQ','SPY','AAPL','TQQQ'];let custom=!presets.includes(input.value);const shell=document.createElement('span');shell.className='attached-control';const b=button('Custom','segment','pencil');const entry=document.createElement('span');entry.className='attached-value custom-symbol';entry.append(input);shell.append(b,entry);
-    const buttons=presets.map(symbol=>{const option=button(symbol,'asset-option');option.addEventListener('click',()=>{custom=false;input.value=symbol;change(input);render()});group.append(option);return option});
+    const buttons=presets.map(symbol=>{const option=button(symbol,'asset-option');option.prepend(assetMark(symbol));option.addEventListener('click',()=>{custom=false;input.value=symbol;change(input);render()});group.append(option);return option});
     function render(){entry.hidden=!custom;b.setAttribute('aria-pressed',String(custom));buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(!custom&&input.value===presets[i])))}
     b.addEventListener('click',()=>{custom=true;render();input.focus();input.select()});input.addEventListener('input',()=>{custom=true;render()});input.addEventListener('blur',()=>{input.value=input.value.toUpperCase();change(input)});group.append(shell);render();
   }
@@ -89,10 +106,10 @@ function removeRow(button) { const row = button.closest('.repeat-row'); if (row)
     root.querySelectorAll('select[data-segment]').forEach(segments);
     root.querySelectorAll('input[type=number]').forEach(number);
     root.querySelectorAll('table').forEach(table=>{if(table.closest('.table-wrap'))return;const wrap=document.createElement('div');wrap.className='table-wrap';wrap.setAttribute('role','region');wrap.setAttribute('aria-label',document.querySelector('h1')?.textContent.trim()||'Records');wrap.tabIndex=0;table.before(wrap);wrap.append(table);table.querySelectorAll('td:has(.inline-form)').forEach(td=>{const actions=document.createElement('div');actions.className='table-actions';while(td.firstChild)actions.append(td.firstChild);td.append(actions)})});
-    collapseStates();icons(root);updateConditionals();updateSummary();
-  }
-  function collapseStates(){
-    document.querySelectorAll('#states > .repeat-row').forEach((row,index)=>{if(row.dataset.collapsedReady)return;row.dataset.collapsedReady='true';const details=document.createElement('details');details.className='state-disclosure';details.open=index===0;const summary=document.createElement('summary');const title=document.createElement('strong');const destination=document.createElement('span');destination.className='badge badge-neutral';function update(){const name=row.querySelector('input[name$="[name]"]')?.value;const assets=row.querySelector('input[name$="[candidates]"]')?.value;title.textContent=name?name.replaceAll('-',' '):'Allocation rule '+(index+1);destination.textContent=assets||'Choose assets'}summary.append(title,destination);const content=document.createElement('div');content.className='state-content';while(row.firstChild)content.append(row.firstChild);details.append(summary,content);row.append(details);row.addEventListener('input',update);update()});
+    root.querySelectorAll('[data-asset-code]').forEach((label) => {
+      label.replaceWith(assetBadge(label.dataset.assetCode));
+    });
+    icons(root);updateConditionals();updateSummary();
   }
   function updateConditionals(){
     const select=document.querySelector('[name=trailing_stop_mode]');if(select){const mode=select.value;const distance=document.querySelector('[name=trailing_stop_percent]');if(distance){distance.required=mode==='percent';distance.min='0.1';distance.max='100';if(mode==='percent'&&distance.value==='')distance.value='10';}document.querySelectorAll('[data-trailing]').forEach(f=>f.hidden=f.dataset.trailing!==mode);
@@ -104,7 +121,12 @@ function removeRow(button) { const row = button.closest('.repeat-row'); if (row)
   function updateSummary(){
     const form=document.querySelector('[data-editor]');if(!form)return;const val=(name,fallback='')=>{const el=form.querySelector('[name='+name+']');return el&&!el.disabled&&el.value!==''?el.value:fallback};const text=(selector,value)=>{const el=form.querySelector(selector);if(el)el.textContent=value};
     const type=form.querySelector('[name=strategy_type]');if(type)text('[data-summary-title]',type.selectedOptions[0]?.textContent||'Your strategy');
-    text('[data-summary-symbols]',val('symbols','Select an asset').toUpperCase());text('[data-summary-timing]',val('fill_timing')==='next_open'?'Next open':'Daily close');text('[data-summary-capital]',Number(val('capital',100000)).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}));text('[data-summary-yield]',val('cash_yield_percent',0)+'% / year');text('[data-summary-stop]',val('stop_loss_percent')?val('stop_loss_percent')+'% below entry':'Strategy exits only');
+    const summaryAssets = form.querySelector('[data-summary-symbols]');
+    if (summaryAssets) {
+      const tickers = val('symbols').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+      summaryAssets.replaceChildren(...(tickers.length ? tickers.map(assetBadge) : ['Select an asset']));
+    }
+    text('[data-summary-timing]',val('fill_timing')==='next_open'?'Next open':'Daily close');text('[data-summary-capital]',Number(val('capital',100000)).toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}));text('[data-summary-yield]',val('cash_yield_percent',0)+'% / year');text('[data-summary-stop]',val('stop_loss_percent')?val('stop_loss_percent')+'% below entry':'Strategy exits only');
     const sma=form.querySelector('[data-sma-summary]');if(sma){sma.hidden=!form.querySelector('[name=window]');if(!sma.hidden){text('[data-summary-sma]',val('window')+'-day SMA');text('[data-summary-entry]','Buy: '+val('buy_threshold_percent',0)+'% above · '+val('buy_confirm_days',1)+' day(s)');text('[data-summary-exit]','Sell: '+val('sell_threshold_percent',0)+'% below · '+val('sell_confirm_days',1)+' day(s)')}}
   }
   function initEditor(){

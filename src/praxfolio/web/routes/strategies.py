@@ -74,7 +74,7 @@ def _edit_context(
         "strategy_type": strategy_type,
         "builder_template": builder.TEMPLATE if builder and not unsupported else None,
         "unsupported": unsupported,
-        "params": config.get("strategy", {}).get("params", {}),
+        "params": tactical_allocation.normalize_imported_params(config.get("strategy", {}).get("params", {})) if strategy_type == tactical_allocation.STRATEGY_TYPE else config.get("strategy", {}).get("params", {}),
         "available_types": list(BUILDERS.keys()),
         "type_labels": TYPE_LABELS,
         "config": config,

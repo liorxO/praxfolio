@@ -1,0 +1,9 @@
+{% if config.get('strategy', {}).get('name') == 'tactical-allocation' %}
+<div class="card form-section">
+  <h2>Strategy states</h2>
+  <p class="field-hint">Evaluated top to bottom. The first matching state determines the allocation.</p>
+  {% for state in config.get('strategy', {}).get('params', {})|tactical_state_rows %}
+  <div><strong>{{ loop.index }} · {{ state.name }}</strong><p class="field-hint">{{ state.condition }}</p><p>Then: {{ state.allocation }}</p></div>
+  {% endfor %}
+</div>
+{% endif %}

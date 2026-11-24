@@ -8,6 +8,7 @@
   </p>
 </div>
 {% if error %}<p class="form-error">{{ error }}</p>{% endif %}
+{% include "strategies/partials/_states_summary.html" %}
 <form method="post" action="/strategies/{{ strategy.id }}/run" class="strategy-form">
   {% include "strategies/partials/_backtest_defaults.html" %}
   <button type="submit" class="btn btn-primary">Run backtest</button>

@@ -2,6 +2,28 @@ strategy:
   name: tactical-allocation
   params:
     states:
+      - name: overheating
+        candidates: [CASH]
+        when:
+          symbol: QQQ
+          indicator: sma
+          indicator_period: 200
+          require:
+            - condition: above
+              value: 40
+        release:
+          - symbol: QQQ
+            indicator: sma
+            indicator_period: 200
+            require:
+              - condition: below
+                value: 0
+          - symbol: QQQ
+            indicator: sma
+            indicator_period: 200
+            require:
+              - condition: above
+                value: 0
       # First matching state (top to bottom) wins each bar. THREE risk
       # states, ordered most-to-least severe, with TQQQ as the unconditional
       # FALLBACK (last, no `when`) rather than gated on its own "trend is
@@ -96,6 +118,9 @@ commission:
 
 report:
   description: >
+    Overheating state: sell to cash whenever QQQ closes more than 40%
+    above SMA200. Stay in cash until QQQ closes below SMA200 and subsequently
+    closes above it again; the allocation rules then determine the holding.
     Holds TQQQ by default. Exits to CASH (earning cash_yield_percent, no
     ETF surrogate) immediately the first time QQQ closes below its own
     200-day SMA. Once QQQ has fallen more than 40% from its peak,

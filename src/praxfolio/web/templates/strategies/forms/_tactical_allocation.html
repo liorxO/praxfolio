@@ -1,19 +1,21 @@
-<div class="card form-section">
-  <h2>Tactical Allocation parameters</h2>
+<div class="card form-section tactical-rail" data-decision-rail>
+  <div class="section-eyebrow">Strategy states</div><h2>Conditions first. Allocation follows.</h2>
   {% set states = params.get('states', []) %}
   <label class="field combine-field">
     <span>Cash buffer %</span>
-    <input type="number" step="0.1" name="cash_buffer_percent" value="{{ params.get('cash_buffer_percent', 0) }}">
+    <input type="number" step="0.1" name="cash_buffer_percent" value="{{ params.get('cash_buffer_percent', 0) }}" aria-describedby="cash-buffer-help">
+    <small id="cash-buffer-help" class="field-hint">Cash reserved when investing. For example, 10% leaves up to 90% available to invest; 0% reserves none. Cash-only states still hold 100% cash.</small>
   </label>
-  <p class="field-hint">
-    States are evaluated top-to-bottom; the first whose gates all match wins that bar.
-    A state with no gates is an unconditional fallback -- put it last.
+  <p class="field-hint script-evaluation-hint">
+    Each day, check states from top to bottom. The first matching state determines the allocation. A state awaiting release continues to match.
   </p>
   <div id="states" class="repeat-list" data-next-index="{{ states|length }}">
     {% for state in states %}
       {% with index=loop.index0, state=state %}{% include "strategies/partials/_state_row.html" %}{% endwith %}
     {% endfor %}
   </div>
+  <p class="rail-fallback" data-rail-fallback></p>
+  <p class="field-hint">Recheck at each evaluation. Any allocation not invested remains in cash.</p>
   <button type="button" class="btn btn-ghost"
           hx-get="/strategies/builder/tactical-allocation/state-row"
           hx-vals='js:{index: nextIndex("states")}'

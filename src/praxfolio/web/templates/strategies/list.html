@@ -14,14 +14,15 @@
 {% if strategies %}
 <table>
   <thead>
-    <tr><th>Name</th><th>Type</th><th>Symbols</th><th>Updated</th><th></th></tr>
+    <tr><th>Name</th><th>Type</th><th>Symbols</th><th>States</th><th>Updated</th><th></th></tr>
   </thead>
   <tbody>
     {% for s in strategies %}
     <tr>
       <td><a href="/strategies/{{ s.id }}/edit">{{ s.name }}</a></td>
       <td>{{ type_labels.get(s.strategy_type, s.strategy_type) }}</td>
-      <td>{{ (s.config_json.get('backtest', {}).get('symbols') or [])|join(', ') }}</td>
+      <td><span class="asset-badge-list">{% for symbol in s.config_json.get('backtest', {}).get('symbols') or [] %}<span data-asset-code="{{ symbol|upper }}">{{ symbol }}</span>{% endfor %}</span></td>
+      <td>{% if s.strategy_type == 'tactical-allocation' %}{{ s.config_json.get('strategy', {}).get('params', {})|tactical_state_rows|length }} states{% else %}—{% endif %}</td>
       <td>{{ s.updated_at.strftime('%Y-%m-%d %H:%M') }}</td>
       <td>
         <a href="/strategies/{{ s.id }}/run" class="btn btn-ghost btn-small">Run</a>
