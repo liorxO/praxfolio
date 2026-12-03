@@ -1,45 +1,50 @@
 {% extends "base.html" %}
-{% block title %}Runs – praxfolio{% endblock %}
+{% block title %}Backtests – praxfolio{% endblock %}
 {% block content %}
 <div class="page-header">
   <h1>Backtest runs</h1>
 </div>
 {% if runs %}
-<table>
-  <thead>
-    <tr><th>Strategy</th><th>Status</th><th>Return</th><th>CAGR</th><th>Sharpe</th><th>Max DD</th><th>Trades</th><th>Started</th></tr>
-  </thead>
+<div class="table-wrap runs-wrap" role="region" aria-label="Backtest runs" tabindex="0">
+<table class="runs-table">
+  <thead><tr><th scope="col">Strategy / date</th><th scope="col">Status</th><th scope="col">Return</th><th scope="col">CAGR</th><th scope="col">Max drawdown</th><th scope="col">Actions</th></tr></thead>
   <tbody>
-    {% for run in runs %}
+  {% for run in runs %}
     <tr>
-      <td>
-        {% if run.status == 'success' %}
-        <a href="/runs/{{ run.id }}">{{ run.strategy_name_snapshot }}</a>
-        {% else %}
-        {{ run.strategy_name_snapshot }}
-        {% endif %}
+      <td class="run-identity">
+        {% set label = run.strategy_name_snapshot | replace('_', ' ') %}
+        {% if run.status == 'success' %}<a class="run-name" href="/runs/{{ run.id }}" title="{{ run.strategy_name_snapshot }}">{{ label }}</a>
+        {% else %}<span class="run-name" title="{{ run.strategy_name_snapshot }}">{{ label }}</span>{% endif %}
+        <div class="run-meta">#{{ run.id }} <span aria-hidden="true">·</span> <time datetime="{{ run.started_at.isoformat() }}">{{ run.started_at.strftime('%d %b %Y · %H:%M') }}</time></div>
+        <details class="run-details">
+          <summary>{{ 'View error' if run.status != 'success' else 'Run details' }}</summary>
+          {% if run.status != 'success' %}
+          <p class="run-error">{{ run.error_message or 'The backtest could not be completed.' }}</p>
+          {% else %}
+          <dl><div><dt>Sharpe</dt><dd>{{ '%.2f'|format(run.sharpe) if run.sharpe is not none else '—' }}</dd></div><div><dt>Trades</dt><dd>{{ run.num_trades if run.num_trades is not none else '—' }}</dd></div></dl>
+          {% endif %}
+          {% if run.config_json.get('strategy', {}).get('name') == 'tactical-allocation' %}
+          {% for state in run.config_json.get('strategy', {}).get('params', {})|tactical_state_rows %}
+          <p class="run-rule"><strong>{{ loop.index }} · {{ state.name }}</strong> — {{ state.condition }} → {{ state.allocation }}</p>
+          {% endfor %}{% endif %}
+        </details>
       </td>
-      <td>
-        {% if run.status == 'success' %}
-        <span class="badge badge-success">success</span>
-        {% else %}
-        <span class="badge badge-error">failed</span>
-        {% endif %}
+      <td class="run-status" data-label="Status"><span class="badge {{ 'badge-success' if run.status == 'success' else 'badge-error' }}">{{ 'Completed' if run.status == 'success' else 'Failed' }}</span></td>
+      <td class="run-metric" data-label="Return">{{ '%.2f%%'|format(run.total_return * 100) if run.total_return is not none else '—' }}</td>
+      <td class="run-metric" data-label="CAGR">{{ '%.2f%%'|format(run.cagr * 100) if run.cagr is not none else '—' }}</td>
+      <td class="run-metric" data-label="Max drawdown">{{ '%.2f%%'|format(run.max_drawdown * 100) if run.max_drawdown is not none else '—' }}</td>
+      <td class="run-actions">
+        {% if run.status == 'success' %}<a class="btn btn-ghost btn-small" href="/runs/{{ run.id }}">Report <i data-icon="chevron-right"></i></a>{% endif %}
+        <form method="post" action="/runs/{{ run.id }}/delete" class="inline-form" onsubmit="return confirm('Delete this backtest and its report? This cannot be undone. Your strategy will be kept.')">
+          <button type="submit" class="btn btn-small run-delete" aria-label="Delete backtest #{{ run.id }}"><i data-icon="trash"></i> Delete</button>
+        </form>
       </td>
-      <td>{{ "%.2f%%"|format(run.total_return * 100) if run.total_return is not none else "—" }}</td>
-      <td>{{ "%.2f%%"|format(run.cagr * 100) if run.cagr is not none else "—" }}</td>
-      <td>{{ "%.2f"|format(run.sharpe) if run.sharpe is not none else "—" }}</td>
-      <td>{{ "%.2f%%"|format(run.max_drawdown * 100) if run.max_drawdown is not none else "—" }}</td>
-      <td>{{ run.num_trades if run.num_trades is not none else "—" }}</td>
-      <td>{{ run.started_at.strftime('%Y-%m-%d %H:%M') }}</td>
     </tr>
-    {% if run.status != 'success' and run.error_message %}
-    <tr><td colspan="8" class="run-error-row">{{ run.error_message }}</td></tr>
-    {% endif %}
-    {% endfor %}
+  {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
-<div class="empty-state card"><p>No backtest runs yet.</p></div>
+<div class="empty-state card"><p>No backtest runs yet.</p><a class="btn btn-ghost" href="/strategies">View strategies</a></div>
 {% endif %}
 {% endblock %}

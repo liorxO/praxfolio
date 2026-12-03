@@ -42,16 +42,16 @@ _LOGO_DATA_URI = "data:image/png;base64," + base64.b64encode(
     (Path(__file__).parent / "assets" / "logo.png").read_bytes()
 ).decode("ascii")
 
-# ---- Graphite + Copper report palette (matches the web application) ----
+# ---- Terracotta light / Ink & Brass dark report palettes (matches the web application) ----
 FONT_FAMILY = "'IBM Plex Sans', system-ui, sans-serif"
-SURFACE = "#ffffff"
-INK_PRIMARY = "#243238"
-INK_SECONDARY = "#43555e"
-INK_MUTED = "#5e6d75"
-GRIDLINE = "#dae2e4"
-AXIS_LINE = "#b8c7cc"
-BORDER = "rgba(36,50,56,0.12)"
-TABLE_OUTER_BORDER = "rgba(36,50,56,0.30)"
+SURFACE = "#fffaf2"
+INK_PRIMARY = "#332820"
+INK_SECONDARY = "#514136"
+INK_MUTED = "#625146"
+GRIDLINE = "#d7c6b6"
+AXIS_LINE = "#bba38d"
+BORDER = "rgba(51,40,32,0.12)"
+TABLE_OUTER_BORDER = "rgba(51,40,32,0.30)"
 # Just an initial guess for the table figure's height, assuming uniform 28px
 # rows -- _INTERACTION_SCRIPT's fitTableHeight() measures the real rendered
 # content afterward and corrects for any row tall enough to have wrapped
@@ -60,18 +60,18 @@ TABLE_OUTER_BORDER = "rgba(36,50,56,0.30)"
 # .table-wrap's 8px border-radius, too much leaves a visible gap on tables
 # with little/no wrapping).
 TABLE_BOTTOM_PAD = 14
-CATEGORICAL = ["#176e79", "#6269a8", "#9a5638", "#397568", "#8067a2", "#b65358", "#a45c83", "#92713e"]
-STATUS_GOOD = "#397568"
-STATUS_SERIOUS = "#9a5638"
-STATUS_CRITICAL = "#b65358"
+CATEGORICAL = ["#98492d", "#46627a", "#805722", "#466145", "#705879", "#963f3a", "#8a5368", "#786b38"]
+STATUS_GOOD = "#466145"
+STATUS_SERIOUS = "#805722"
+STATUS_CRITICAL = "#963f3a"
 # Buy/sell trade-marker colors: deliberately a different AND brighter/more
 # saturated green/red than STATUS_GOOD/STATUS_CRITICAL, since those are ALSO
 # the increasing/decreasing candle colors shown on the very same chart in
 # Candles view -- the more vivid, higher-saturation shades here keep the
 # buy/sell arrows popping distinctly off the (more muted, natural-toned)
 # candle bodies instead of blending in as "more of the same green/red".
-BUY_COLOR = "#21856b"
-SELL_COLOR = "#bf415b"
+BUY_COLOR = "#386144"
+SELL_COLOR = "#a43a37"
 
 
 @dataclass(frozen=True)
@@ -111,8 +111,8 @@ class Theme:
 # functions take a Theme param at all.
 LIGHT_THEME = Theme(
     is_dark=False,
-    page_bg="#f2f5f5", surface=SURFACE, header_bg="#ffffff",
-    shadow="0 3px 14px rgba(36,50,56,0.025)",
+    page_bg="#f3ede3", surface=SURFACE, header_bg="#fffaf2",
+    shadow="0 3px 14px rgba(51,40,32,0.025)",
     ink_primary=INK_PRIMARY, ink_secondary=INK_SECONDARY, ink_muted=INK_MUTED,
     gridline=GRIDLINE, axis_line=AXIS_LINE, border=BORDER,
     categorical=CATEGORICAL, status_good=STATUS_GOOD, status_serious=STATUS_SERIOUS,
@@ -120,22 +120,22 @@ LIGHT_THEME = Theme(
 )
 DARK_THEME = Theme(
     is_dark=True,
-    page_bg="#151e22",
-    surface="#202d32",
-    header_bg="#202d32",
+    page_bg="#111113",
+    surface="#1d1e23",
+    header_bg="#1d1e23",
     shadow="none",
-    ink_primary="#edf3f2",
-    ink_secondary="#c3d1d4",
-    ink_muted="#abbcc1",
-    gridline="#36494f",
-    axis_line="#536b73",
+    ink_primary="#f0ebe2",
+    ink_secondary="#d3cfc8",
+    ink_muted="#b5b1b0",
+    gridline="#3e414b",
+    axis_line="#5d6270",
     border="rgba(255,255,255,0.12)",
-    categorical=["#76c0c8", "#b1afe3", "#e0ab8d", "#8db5a4", "#bca5db", "#f09b9d", "#dfa2c3", "#d4bc8b"],
-    status_good="#8db5a4",
-    status_serious="#e0ab8d",
-    status_critical="#f09b9d",
-    buy_color="#78d3ad",
-    sell_color="#ffa0b1",
+    categorical=["#d9b477", "#aab8d4", "#d8a08a", "#b1c59c", "#bba9c7", "#d796a1", "#c89cb6", "#bdb388"],
+    status_good="#b1c59c",
+    status_serious="#d8a08a",
+    status_critical="#d796a1",
+    buy_color="#bed0ac",
+    sell_color="#e2a6af",
 )
 
 
@@ -5141,8 +5141,8 @@ def _allocation_pipeline_html(strategy: TacticalAllocationStrategy) -> str:
         )
     caption = (
         '<div class="qc-allocation-caption">Evaluated fresh every bar, top to bottom -- the FIRST matching '
-        "row wins. This is a priority checklist, not a sequence over time: nothing here is a "
-        "&#8220;current state&#8221; carried from the previous bar.</div>"
+        "row wins. A state with release conditions continues to match until its ordered release "
+        "steps complete on separate bars. A fresh entry trigger restarts that sequence.</div>"
     )
     table = (
         '<table class="qc-allocation-table"><thead><tr>'
@@ -5150,6 +5150,7 @@ def _allocation_pipeline_html(strategy: TacticalAllocationStrategy) -> str:
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
     return f'<div class="qc-allocation-pipeline">{table}{caption}</div>'
+
 
 
 def _header_card_html(r: BacktestResult) -> str:

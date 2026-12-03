@@ -26,13 +26,70 @@ _LEGACY_DARK = {
     'buy_color': '#00e676', 'sell_color': '#ff5252',
     'categorical': ['#5b9bea', '#3ecf9a', '#f0b429', '#3ecf3e', '#8a7ae0', '#f16d6d', '#f5a0c0', '#f4936a'],
 }
+
+# Graphite + Copper reports generated before Terracotta & Walnut.
+_GRAPHITE_LIGHT = {
+    'page_bg': '#f2f5f5',
+    'surface': '#ffffff',
+    'header_bg': '#ffffff',
+    'ink_primary': '#243238',
+    'ink_secondary': '#43555e',
+    'ink_muted': '#5e6d75',
+    'gridline': '#dae2e4',
+    'axis_line': '#b8c7cc',
+    'status_good': '#397568',
+    'status_serious': '#9a5638',
+    'status_critical': '#b65358',
+    'buy_color': '#21856b',
+    'sell_color': '#bf415b',
+    'categorical': ['#176e79', '#6269a8', '#9a5638', '#397568', '#8067a2', '#b65358', '#a45c83', '#92713e'],
+}
+_GRAPHITE_DARK = {
+    'page_bg': '#151e22',
+    'surface': '#202d32',
+    'header_bg': '#202d32',
+    'ink_primary': '#edf3f2',
+    'ink_secondary': '#c3d1d4',
+    'ink_muted': '#abbcc1',
+    'gridline': '#36494f',
+    'axis_line': '#536b73',
+    'status_good': '#8db5a4',
+    'status_serious': '#e0ab8d',
+    'status_critical': '#f09b9d',
+    'buy_color': '#78d3ad',
+    'sell_color': '#ffa0b1',
+    'categorical': ['#76c0c8', '#b1afe3', '#e0ab8d', '#8db5a4', '#bca5db', '#f09b9d', '#dfa2c3', '#d4bc8b'],
+}
+
+# Dark reports generated with the Walnut palette.
+_WALNUT_DARK = {
+    'page_bg': '#211c18',
+    'surface': '#2c2520',
+    'header_bg': '#2c2520',
+    'ink_primary': '#efe2d2',
+    'ink_secondary': '#d4c2ae',
+    'ink_muted': '#bdaa9a',
+    'gridline': '#55473d',
+    'axis_line': '#7d6a5a',
+    'status_good': '#a7bc98',
+    'status_serious': '#d4b47d',
+    'status_critical': '#d99a91',
+    'buy_color': '#b6c7a1',
+    'sell_color': '#e1a49b',
+    'categorical': ['#d49a72', '#9eb3c6', '#d4b47d', '#a7bc98', '#bca8c4', '#d99a91', '#c899ab', '#bdb080'],
+}
+
 _HEX = re.compile(r'#[0-9a-fA-F]{6}\b')
 _RGBA = re.compile(r'rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)')
 
 
 def _color_map() -> dict[str, str]:
     result = {}
-    for legacy, current in ((_LEGACY_LIGHT, LIGHT_THEME), (_LEGACY_DARK, DARK_THEME)):
+    for legacy, current in (
+        (_LEGACY_LIGHT, LIGHT_THEME), (_LEGACY_DARK, DARK_THEME),
+        (_GRAPHITE_LIGHT, LIGHT_THEME), (_GRAPHITE_DARK, DARK_THEME),
+        (_WALNUT_DARK, DARK_THEME),
+    ):
         for key, value in legacy.items():
             if key == 'categorical':
                 result.update(zip(value, current.categorical))

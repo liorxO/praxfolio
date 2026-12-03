@@ -6,14 +6,13 @@ from itertools import cycle
 from pathlib import Path
 
 import pandas as pd
-import plotly.colors
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from praxfolio.indicators import apply_basis
 from praxfolio.models import Basis, BarSeries
 
-_PALETTE = plotly.colors.qualitative.Plotly
+from .equity import FONT_FAMILY, LIGHT_THEME, _with_alpha
 
 
 @dataclass
@@ -98,6 +97,8 @@ class PriceChart:
                 close=raw["close"],
                 name=bars.symbol,
                 showlegend=False,
+                increasing_line_color=LIGHT_THEME.status_good,
+                decreasing_line_color=LIGHT_THEME.status_critical,
             ),
             row=1,
             col=1,
@@ -108,14 +109,14 @@ class PriceChart:
                     x=bars.df.index,
                     y=bars.volumes,
                     name="Volume",
-                    marker_color="rgba(100, 120, 160, 0.5)",
+                    marker_color=_with_alpha(LIGHT_THEME.categorical[1], 0.5),
                     showlegend=False,
                 ),
                 row=2,
                 col=1,
             )
         colors_by_group: dict[str, str] = {}
-        palette = cycle(_PALETTE)
+        palette = cycle(LIGHT_THEME.categorical)
         for trace in indicators or []:
             color = colors_by_group.setdefault(trace.group, next(palette))
             fig.add_trace(
@@ -140,10 +141,16 @@ class PriceChart:
             title=_title([bars]),
             xaxis_rangeslider_visible=False,
             template="plotly_white",
+            paper_bgcolor=LIGHT_THEME.page_bg,
+            plot_bgcolor=LIGHT_THEME.surface,
+            font=dict(family=FONT_FAMILY, color=LIGHT_THEME.ink_primary),
+            colorway=LIGHT_THEME.categorical,
             legend=dict(groupclick="togglegroup"),
             hovermode="x",
         )
-        fig.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1)
+        fig.update_xaxes(gridcolor=LIGHT_THEME.gridline, zerolinecolor=LIGHT_THEME.axis_line,
+                         showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1)
+        fig.update_yaxes(gridcolor=LIGHT_THEME.gridline, zerolinecolor=LIGHT_THEME.axis_line)
         fig.update_yaxes(title_text="Price", row=1, col=1)
         if show_volume:
             fig.update_yaxes(title_text="Volume", row=2, col=1)
@@ -174,10 +181,16 @@ class PriceChart:
             title=_title(series),
             yaxis_title=basis.axis_label,
             template="plotly_white",
+            paper_bgcolor=LIGHT_THEME.page_bg,
+            plot_bgcolor=LIGHT_THEME.surface,
+            font=dict(family=FONT_FAMILY, color=LIGHT_THEME.ink_primary),
+            colorway=LIGHT_THEME.categorical,
             legend_title_text="Symbol",
             hovermode="x unified",
         )
-        fig.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1)
+        fig.update_xaxes(gridcolor=LIGHT_THEME.gridline, zerolinecolor=LIGHT_THEME.axis_line,
+                         showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1)
+        fig.update_yaxes(gridcolor=LIGHT_THEME.gridline, zerolinecolor=LIGHT_THEME.axis_line)
         return fig
 
 

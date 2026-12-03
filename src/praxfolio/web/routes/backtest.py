@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session as DBSession
@@ -89,3 +91,23 @@ def view_run_document(run_id: int, user: User = Depends(require_login), db: DBSe
     if path.parent != directory or not path.is_file():
         raise HTTPException(status_code=404)
     return HTMLResponse(themed_report_html(path.read_text()), headers={"Cache-Control": "no-store", "X-Frame-Options": "SAMEORIGIN"})
+
+
+@router.post("/runs/{run_id}/delete")
+def delete_run(run_id: int, user: User = Depends(require_login), db: DBSession = Depends(get_db)):
+    run = _get_owned_run(db, user, run_id)
+    if run is None:
+        raise HTTPException(status_code=404)
+    report_path = run.report_path
+    db.delete(run)
+    db.commit()
+    if report_path:
+        directory = user_reports_dir(user.id).resolve()
+        path = (directory / report_path).resolve()
+        # Only remove files from this user's report directory, never a symlink target.
+        if path.parent == directory and not (directory / report_path).is_symlink():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not remove report for deleted run %s", run_id, exc_info=True)
+    return RedirectResponse(url="/runs", status_code=303)

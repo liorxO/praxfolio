@@ -1,0 +1,44 @@
+# Faber-inspired daily variant. The original checks a 10-month SMA at month-end.
+# Run: pf backtest --config examples/tactical_allocation_spy_dma200.yaml
+strategy:
+  name: tactical-allocation
+  params:
+    cash_buffer_percent: 0
+    states:
+      - name: SPY above its 200-day average
+        when:
+          - symbol: SPY
+            indicator: sma
+            indicator_period: 200
+            require:
+              - condition: above
+                value: 0
+        candidates: [SPY]
+      - name: Hold cash
+        candidates: [CASH]
+
+backtest:
+  symbols: [SPY]
+  resolution: 1d
+  start: 1996-11-20
+  # Yahoo's end date is exclusive. Includes the November 20, 2026 close.
+  end: 2026-11-21
+  fill_timing: next_open
+  allow_fractional_shares: true
+  capital: 10000
+  cash_yield_percent: 0
+  benchmarks:
+    - SPY:buy-and-hold
+
+commission:
+  preset: percentage
+  rate: 0.05
+  include_regulatory_fees: false
+
+report:
+  description: >
+    Hold SPY when its dividend-adjusted close is above its 200-trading-day
+    moving average. Hold cash otherwise. Check at each close and trade at the
+    next open. The benchmark holds the same fund. Both start with $10,000;
+    each fill costs 0.05% of the order value. Idle cash earns zero. No taxes,
+    separate slippage model, or periodic contributions are included.
